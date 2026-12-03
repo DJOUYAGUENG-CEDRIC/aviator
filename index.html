@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#08090b" />
+  <title>Aviator — Démo d’interface</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <button class="icon-button back" aria-label="Retour">‹</button>
+      <div class="top-actions"><button class="wallet">1.88 F <span class="plus">+</span></button><button class="demo-pill"><span class="play-icon">▶</span> DÉMO</button><button class="icon-button favorite" aria-label="Favoris">☆</button><button class="icon-button fullscreen" aria-label="Plein écran">⛶</button></div>
+    </header>
+
+    <main class="page">
+      <div class="game-heading">
+        <div class="brand-lockup"><span class="brand-mark"><span></span></span><span class="brand-name">Aviator</span></div>
+        <div class="heading-right"><span class="balance">1.88 XAF</span><button class="icon-button menu" aria-label="Menu">☰</button></div>
+      </div>
+
+      <section class="game-layout" aria-label="Jeu Aviator">
+        <div class="game-column">
+          <div class="history-strip" id="history-strip" aria-label="Historique des manches"></div>
+          <section class="flight-card" id="flight-card" aria-label="Animation de vol">
+            <div class="flight-grid"></div><div class="rays"></div>
+            <div class="cloud cloud-one"></div><div class="cloud cloud-two"></div>
+            <div class="multiplier" id="multiplier">1.00<span>x</span></div>
+            <div class="flight-line" id="flight-line"><svg viewBox="0 0 1000 500" preserveAspectRatio="none"><path class="area-path"/><path class="curve-path"/></svg></div>
+            <div class="plane" id="plane" aria-hidden="true"><svg viewBox="0 0 240 120">
+              <g class="airframe">
+                <path d="M18 61 48 52 74 47 112 39 160 35 190 39 214 48 222 57 211 62 186 59 159 66 127 75 104 75 86 68 59 70 40 77 25 74 34 67Z"/>
+                <path d="m83 48 25-28 22-8 35 3 13 7-28 25-38 8Z"/>
+                <path d="m71 65 28 10 30 24 22 4 8-4-15-31-31-17Z"/>
+                <path d="m35 57-13-21-13-8 4 20-9 9 6 5Z"/>
+                <path d="m210 37 8-29 4 1 2 32 8 18-5 3-10-16Z"/>
+                <path d="m139 35 19-16 21 2-20 17Z" class="plane-window"/>
+                <path d="m109 49 14-10 6 1-9 10Z" class="plane-window"/>
+                <path d="m165 49 11-2 8 3-12 3Z" class="plane-window"/>
+                <path d="m55 52 21-3 9 2-22 5Z" class="plane-window"/>
+              </g>
+            </svg></div>
+            <div class="player-count"><div class="avatars"><span>👨🏽</span><span>👩🏻</span><span>🧑🏾</span></div><span id="player-count">585</span></div>
+            <div class="crash-flash" id="crash-flash"><span>FLEW AWAY!</span><b id="crash-value">2.13x</b></div>
+          </section>
+
+          <div class="bet-panels">
+            <section class="bet-panel" data-bet="one">
+              <div class="bet-tabs"><button class="active" data-mode="bet">PARI</button><button data-mode="auto">AUTO</button></div>
+              <div class="bet-controls"><div class="stake-area"><div class="stake-stepper"><button class="step minus" aria-label="Diminuer">−</button><input class="stake-input" value="50" inputmode="decimal" aria-label="Montant du pari"/><span class="currency">XAF</span><button class="step plus-step" aria-label="Augmenter">+</button></div><div class="quick-stakes"><button>100</button><button>200</button><button>500</button><button>10,000</button></div></div><button class="bet-button"><span class="bet-action">PARI</span><strong class="bet-amount">50 XAF</strong></button></div>
+            </section>
+            <section class="bet-panel" data-bet="two">
+              <div class="bet-tabs"><button class="active" data-mode="bet">PARI</button><button data-mode="auto">AUTO</button><button class="panel-toggle" aria-label="Réduire le panneau">⌄</button></div>
+              <div class="bet-controls"><div class="stake-area"><div class="stake-stepper"><button class="step minus" aria-label="Diminuer">−</button><input class="stake-input" value="50" inputmode="decimal" aria-label="Montant du pari"/><span class="currency">XAF</span><button class="step plus-step" aria-label="Augmenter">+</button></div><div class="quick-stakes"><button>100</button><button>200</button><button>500</button><button>10,000</button></div></div><button class="bet-button"><span class="bet-action">PARI</span><strong class="bet-amount">50 XAF</strong></button></div>
+            </section>
+          </div>
+          <div class="provably"><span>◈ &nbsp;JEU ÉQUITABLEMENT VÉRIFIABLE</span><span>POWERED BY <b>SPRIBE</b></span></div>
+        </div>
+
+        <aside class="bets-card">
+          <div class="bets-tabs"><button class="selected" data-list="all">Tous les paris <span>1,492</span></button><button data-list="previous">Précédents</button><button data-list="top">Top</button></div>
+          <div class="bets-summary"><div><div class="avatars summary-avatars"><span>👨🏽</span><span>👩🏻</span><span>🧑🏾</span></div><strong id="bet-participants">1,482 / 1,492</strong><div class="progress"><span></span></div></div><div class="total-win"><strong id="total-win">120,266.45</strong><span>Total gagné XAF</span></div></div>
+          <div class="table-head"><span>JOUEUR</span><span>MISE XAF</span><span>×</span><span>GAIN XAF</span></div>
+          <div class="bet-list" id="bet-list"></div>
+          <div class="bets-footer"><span>Les paris sont fictifs en mode démo</span><span>⟳ Mis à jour</span></div>
+        </aside>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

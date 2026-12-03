@@ -1,0 +1,3164 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'admin_panel.dart';
+
+const Color _page = Color(0xFF08090A);
+const Color _panel = Color(0xFF17181B);
+const Color _red = Color(0xFFFF1749);
+const Color _green = Color(0xFF24B514);
+const double _planeSourceWidth = 350;
+const double _planeSourceHeight = 200;
+// The flight uses the supplied logo, with its propeller blades cropped from
+// that same image so their silhouette stays unchanged while they rotate.
+const double _planeAssetWidthFraction = .89;
+const double _planeAssetPixelWidth = 1930;
+const double _planeAssetPixelHeight = 815;
+const double _planePropellerCenterX = 366;
+const double _planePropellerCenterY = 73.5;
+const double _planePropellerSize = 178;
+const double _planeRightEdge = 460;
+const double _propellerTiltRadians = -10 * math.pi / 180;
+const double _rayDriftRadiansPerSecond = math.pi / 15;
+const double _layoutDesignWidth = 360;
+
+const List<String> _blackPortraitPhotoIds = [
+  'photo-1605980776566-0486c3ac7617',
+  'photo-1606939725633-847d73166f9d',
+  'photo-1587064712555-6e206484699b',
+  'photo-1596766861381-6863da285770',
+  'photo-1658497732495-195e173b6d43',
+  'photo-1561406636-b80293969660',
+  'photo-1602580404246-225af00637ac',
+  'photo-1531123897727-8f129e1688ce',
+];
+
+const List<String> _animalPhotoIds = [
+  'photo-1583795128727-6ec3642408f8',
+  'photo-1683744629048-e45d4412456c',
+  'photo-1536589961747-e239b2abbec2',
+  'photo-1681237597031-c293cc488639',
+  'photo-1559076717-8ff5a451e9de',
+  'photo-1739391262319-f3659f52bdfa',
+  'photo-1740158908172-d1fd95302fad',
+];
+
+const List<String> _carPhotoIds = [
+  'photo-1654442597358-eaa892e9190e',
+  'photo-1638858656199-a40a242c5675',
+  'photo-1589750602846-60028879da9b',
+  'photo-1626966493804-0dec198cf7fe',
+  'photo-1558600999-2fb48b5c1de6',
+];
+
+String _profilePhotoUrl(String photoId) =>
+    'https://images.unsplash.com/$photoId?auto=format&fit=crop&w=160&h=160&q=75';
+
+List<List<String>> _makeProfilePhotoGroups() => [
+      _blackPortraitPhotoIds.map(_profilePhotoUrl).toList(),
+      _animalPhotoIds.map(_profilePhotoUrl).toList(),
+      _carPhotoIds.map(_profilePhotoUrl).toList(),
+      [
+        for (final seed in [
+          'Aviator-Blue',
+          'Aviator-Gold',
+          'Aviator-Red',
+          'Aviator-Green',
+          'Aviator-Purple',
+          'Aviator-Sky',
+          'Aviator-Sun',
+          'Aviator-Night',
+        ])
+          'https://api.dicebear.com/9.x/avataaars/png?seed=$seed&size=160',
+      ],
+      [
+        for (final gender in ['men', 'women'])
+          for (var id = 1; id <= 99; id++)
+            'https://randomuser.me/api/portraits/thumb/$gender/$id.jpg',
+      ],
+    ];
+
+double _layoutScale(BuildContext context) =>
+    (MediaQuery.sizeOf(context).width / _layoutDesignWidth)
+        .clamp(.72, 1.25)
+        .toDouble();
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await dotenv.load(fileName: '.env');
+    final url = dotenv.env['SUPABASE_URL']?.trim() ?? '';
+    final anonKey = dotenv.env['SUPABASE_ANON_KEY']?.trim() ?? '';
+    if (url.isEmpty || anonKey.isEmpty) {
+      throw const FormatException('Missing Supabase configuration');
+    }
+    await Supabase.initialize(url: url, publishableKey: anonKey);
+    runApp(const AviatorApp());
+  } catch (_) {
+    runApp(const AviatorApp(configurationError: true));
+  }
+}
+
+class AviatorApp extends StatelessWidget {
+  const AviatorApp({super.key, this.configurationError = false});
+
+  final bool configurationError;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        title: 'Aviator',
+        theme: ThemeData.dark(useMaterial3: true).copyWith(
+          scaffoldBackgroundColor: _page,
+          colorScheme: const ColorScheme.dark(primary: _red, surface: _panel),
+        ),
+        home: configurationError
+            ? const _ConfigurationErrorScreen()
+            : const _AuthGate(),
+      );
+}
+
+class _ConfigurationErrorScreen extends StatelessWidget {
+  const _ConfigurationErrorScreen();
+
+  @override
+  Widget build(BuildContext context) => const Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: EdgeInsets.all(24),
+              child: Text(
+                'La configuration Supabase est manquante ou invalide. '
+                'Vérifie SUPABASE_URL et SUPABASE_ANON_KEY dans le fichier .env.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white70, fontSize: 16),
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+class _AuthGate extends StatefulWidget {
+  const _AuthGate();
+
+  @override
+  State<_AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<_AuthGate> {
+  final SupabaseClient _client = Supabase.instance.client;
+  bool _checkingSession = true;
+  bool _adminViewingGame = false;
+  String? _role;
+  String? _loginMessage;
+  Timer? _accountGuardTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    final user = _client.auth.currentUser;
+    if (user == null) {
+      _checkingSession = false;
+    } else {
+      _restoreSession(user.id);
+    }
+  }
+
+  Future<String> _activeRoleFor(String userId) async {
+    final active = await _client.rpc('is_active_account');
+    if (active != true) {
+      throw const _AccountAccessException(
+        'Ce compte est suspendu ou son accès a expiré. Contacte l’administrateur.',
+      );
+    }
+
+    final profile = await _client
+        .from('profiles')
+        .select('role')
+        .eq('id', userId)
+        .maybeSingle();
+    final role = profile?['role'] as String?;
+    if (role != 'player' && role != 'admin') {
+      throw const _AccountAccessException(
+        'Aucun profil joueur ou administrateur actif n’est associé à ce compte.',
+      );
+    }
+    return role!;
+  }
+
+  Future<void> _restoreSession(String userId) async {
+    try {
+      final role = await _activeRoleFor(userId);
+      if (!mounted) return;
+      setState(() {
+        _role = role;
+        _checkingSession = false;
+      });
+      _startAccountGuard();
+    } on _AccountAccessException catch (error) {
+      await _client.auth.signOut();
+      if (!mounted) return;
+      setState(() {
+        _loginMessage = error.message;
+        _checkingSession = false;
+      });
+    } catch (_) {
+      await _client.auth.signOut();
+      if (!mounted) return;
+      setState(() {
+        _loginMessage =
+            'Vérification du compte impossible. Vérifie la connexion et les migrations Supabase.';
+        _checkingSession = false;
+      });
+    }
+  }
+
+  Future<void> _acceptLogin(String userId) async {
+    _loginMessage = null;
+    try {
+      final role = await _activeRoleFor(userId);
+      if (!mounted) return;
+      setState(() {
+        _role = role;
+      });
+      _startAccountGuard();
+    } on _AccountAccessException catch (error) {
+      await _client.auth.signOut();
+      if (mounted) setState(() => _loginMessage = error.message);
+      rethrow;
+    } catch (_) {
+      await _client.auth.signOut();
+      if (mounted) {
+        setState(() => _loginMessage =
+            'Vérification du compte impossible. Vérifie la connexion et les migrations Supabase.');
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _signOut() async {
+    _accountGuardTimer?.cancel();
+    await _client.auth.signOut();
+    if (!mounted) return;
+    setState(() {
+      _role = null;
+      _adminViewingGame = false;
+      _loginMessage = null;
+      _checkingSession = false;
+    });
+  }
+
+  void _startAccountGuard() {
+    _accountGuardTimer?.cancel();
+    _accountGuardTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _recheckActiveAccount(),
+    );
+  }
+
+  Future<void> _recheckActiveAccount() async {
+    if (_role == null || _client.auth.currentUser == null) return;
+    try {
+      final active = await _client.rpc('is_active_account');
+      if (active == true || !mounted) return;
+      _accountGuardTimer?.cancel();
+      await _client.auth.signOut();
+      if (!mounted) return;
+      setState(() {
+        _role = null;
+        _adminViewingGame = false;
+        _loginMessage =
+            'Ce compte est suspendu ou son accès a expiré. Contacte l’administrateur.';
+      });
+    } catch (_) {
+      // A transient network failure must not be treated as an account ban.
+    }
+  }
+
+  @override
+  void dispose() {
+    _accountGuardTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_checkingSession) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator(color: _red)),
+      );
+    }
+    if (_role == 'admin' && !_adminViewingGame) {
+      return AdminPanel(
+        onOpenGame: () => setState(() => _adminViewingGame = true),
+        onSignOut: _signOut,
+      );
+    }
+    if (_role != null) {
+      return AviatorScreen(
+        isAdmin: _role == 'admin',
+        onSignOut: _signOut,
+        onAdminHome: _role == 'admin'
+            ? () => setState(() => _adminViewingGame = false)
+            : null,
+      );
+    }
+    return _LoginScreen(
+      onAuthenticated: _acceptLogin,
+      initialMessage: _loginMessage,
+    );
+  }
+}
+
+class _AccountAccessException implements Exception {
+  const _AccountAccessException(this.message);
+  final String message;
+}
+
+class _LoginScreen extends StatefulWidget {
+  const _LoginScreen({required this.onAuthenticated, this.initialMessage});
+
+  final Future<void> Function(String userId) onAuthenticated;
+  final String? initialMessage;
+
+  @override
+  State<_LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<_LoginScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+  bool _busy = false;
+  bool _hidePassword = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _error = widget.initialMessage;
+  }
+
+  @override
+  void didUpdateWidget(covariant _LoginScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialMessage != oldWidget.initialMessage) {
+      _error = widget.initialMessage;
+    }
+  }
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy || !(_formKey.currentState?.validate() ?? false)) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final response = await Supabase.instance.client.auth.signInWithPassword(
+        email: _email.text.trim(),
+        password: _password.text,
+      );
+      final user = response.user;
+      if (user == null) {
+        throw const AuthException('Authentication returned no user');
+      }
+      await widget.onAuthenticated(user.id);
+    } on _AccountAccessException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on AuthException {
+      if (mounted) {
+        setState(() => _error =
+            'Identifiants incorrects. Vérifie ton adresse e-mail et ton mot de passe.');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error =
+            'Connexion impossible. Vérifie Internet et la configuration Supabase.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Container(
+                  padding: const EdgeInsets.all(22),
+                  decoration: BoxDecoration(
+                    color: _panel,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: const Color(0xFF2D2E32)),
+                  ),
+                  child: Form(
+                    key: _formKey,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          height: 82,
+                          child: Image.asset(
+                            'assets/avion.png',
+                            fit: BoxFit.contain,
+                            filterQuality: FilterQuality.high,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Connexion',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 24,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Connecte-toi avec les identifiants fournis par l’administrateur.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Color(0xFFAAAAAF),
+                            fontSize: 13,
+                            height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 22),
+                        TextFormField(
+                          controller: _email,
+                          keyboardType: TextInputType.emailAddress,
+                          textInputAction: TextInputAction.next,
+                          autofillHints: const [AutofillHints.email],
+                          enabled: !_busy,
+                          decoration: _loginInputDecoration(
+                            label: 'Adresse e-mail',
+                            icon: Icons.alternate_email,
+                          ),
+                          validator: (value) =>
+                              value == null || !value.trim().contains('@')
+                                  ? 'Saisis une adresse e-mail valide.'
+                                  : null,
+                        ),
+                        const SizedBox(height: 13),
+                        TextFormField(
+                          controller: _password,
+                          obscureText: _hidePassword,
+                          textInputAction: TextInputAction.done,
+                          autofillHints: const [AutofillHints.password],
+                          enabled: !_busy,
+                          onFieldSubmitted: (_) => _submit(),
+                          decoration: _loginInputDecoration(
+                            label: 'Mot de passe',
+                            icon: Icons.lock_outline,
+                          ).copyWith(
+                            suffixIcon: IconButton(
+                              tooltip: _hidePassword
+                                  ? 'Afficher le mot de passe'
+                                  : 'Masquer le mot de passe',
+                              onPressed: () => setState(
+                                  () => _hidePassword = !_hidePassword),
+                              icon: Icon(
+                                _hidePassword
+                                    ? Icons.visibility_outlined
+                                    : Icons.visibility_off_outlined,
+                                color: const Color(0xFFAAAAAF),
+                              ),
+                            ),
+                          ),
+                          validator: (value) => value == null || value.isEmpty
+                              ? 'Saisis ton mot de passe.'
+                              : null,
+                        ),
+                        if (_error != null) ...[
+                          const SizedBox(height: 14),
+                          Text(
+                            _error!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Color(0xFFFF7187),
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 20),
+                        SizedBox(
+                          height: 50,
+                          child: ElevatedButton(
+                            onPressed: _busy ? null : _submit,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: _green,
+                              disabledBackgroundColor:
+                                  _green.withValues(alpha: .55),
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(13),
+                              ),
+                            ),
+                            child: _busy
+                                ? const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Text(
+                                    'Se connecter',
+                                    style: TextStyle(fontSize: 17),
+                                  ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+  InputDecoration _loginInputDecoration({
+    required String label,
+    required IconData icon,
+  }) =>
+      InputDecoration(
+        labelText: label,
+        prefixIcon: Icon(icon, color: const Color(0xFF92929A)),
+        filled: true,
+        fillColor: const Color(0xFF101114),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: BorderSide.none,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: const BorderSide(color: Color(0xFF2A2B30)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(13),
+          borderSide: const BorderSide(color: _red, width: 1.5),
+        ),
+      );
+}
+
+class AviatorScreen extends StatefulWidget {
+  const AviatorScreen({
+    super.key,
+    required this.onSignOut,
+    this.isAdmin = false,
+    this.onAdminHome,
+  });
+
+  final VoidCallback onSignOut;
+  final bool isAdmin;
+  final VoidCallback? onAdminHome;
+
+  @override
+  State<AviatorScreen> createState() => _AviatorScreenState();
+}
+
+class _AviatorScreenState extends State<AviatorScreen>
+    with TickerProviderStateMixin {
+  late final AnimationController _flight;
+  late final AnimationController _countdown;
+  late final AnimationController _propeller;
+  late final Animation<double> _propellerScaleY;
+  late final AnimationController _crashExit;
+  bool _flying = false;
+  bool _crashed = false;
+  bool _alive = true;
+  late double _crashAt;
+  String _betsTab = 'All Bets';
+  final List<double> _history = [3.66, 2.64, 1.03, 4.93, 2.70, 2.23, 1.36];
+  final math.Random _random = math.Random();
+  final List<_BetPanelModel> _betPanels = [
+    _BetPanelModel(),
+    _BetPanelModel(),
+  ];
+  List<_BetInfo> _bets = [];
+  List<_BetInfo> _previousBets = [];
+  bool _roundResolved = false;
+  double _balance = 10000;
+  int _roundInitialPlayerCount = 1;
+  _CashoutNotice? _cashoutNotice;
+  Timer? _cashoutNoticeTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _crashAt = _makeCrashAt();
+    _bets = _makeFakeBets();
+    _roundInitialPlayerCount = _bets.length;
+    _flight = AnimationController(
+      vsync: this,
+      duration: _flightDuration(_crashAt),
+    );
+    _countdown = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 5000),
+    );
+    _crashExit = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 300),
+    );
+    _propeller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 530),
+    )..repeat();
+    _propellerScaleY = TweenSequence<double>([
+      TweenSequenceItem<double>(
+        tween: ConstantTween<double>(.92),
+        weight: 15,
+      ),
+      TweenSequenceItem<double>(
+        tween: Tween<double>(begin: .92, end: .71)
+            .chain(CurveTween(curve: Curves.easeInOutCubic)),
+        weight: 10,
+      ),
+      TweenSequenceItem<double>(
+        tween: Tween<double>(begin: .71, end: .92)
+            .chain(CurveTween(curve: Curves.easeInOutCubic)),
+        weight: 15,
+      ),
+      TweenSequenceItem<double>(
+        tween: ConstantTween<double>(.92),
+        weight: 25,
+      ),
+      TweenSequenceItem<double>(
+        tween: Tween<double>(begin: .92, end: 1)
+            .chain(CurveTween(curve: Curves.easeInOutCubic)),
+        weight: 20,
+      ),
+      TweenSequenceItem<double>(
+        tween: Tween<double>(begin: 1, end: .92)
+            .chain(CurveTween(curve: Curves.easeInOutCubic)),
+        weight: 15,
+      ),
+    ]).animate(_propeller);
+    _flight.addListener(_applyAutomaticCashouts);
+    _playRounds();
+  }
+
+  Future<void> _playRounds() async {
+    while (_alive) {
+      await _countdown.forward(from: 0);
+      if (!_alive) return;
+      setState(() {
+        _roundInitialPlayerCount = _bets.length;
+        _roundResolved = false;
+        for (var i = 0; i < _betPanels.length; i++) {
+          final panel = _betPanels[i];
+          if (panel.status == _PlayerBetStatus.pending) {
+            panel.status = _PlayerBetStatus.active;
+          } else if (panel.status == _PlayerBetStatus.none && panel.autoBet) {
+            _addPanelBet(i, activeImmediately: true);
+          }
+        }
+        _flying = true;
+        _crashed = false;
+      });
+      await _flight.forward(from: 0);
+      if (!_alive) return;
+      _crashExit.reset();
+      setState(() {
+        _flying = false;
+        _crashed = true;
+        _roundResolved = true;
+        _previousBets = List<_BetInfo>.of(_bets);
+        for (final panel in _betPanels) {
+          if (panel.status == _PlayerBetStatus.active) {
+            panel.status = _PlayerBetStatus.lost;
+          }
+        }
+        _history.insert(0, _crashAt);
+        if (_history.length > 10) _history.removeLast();
+      });
+      await _crashExit.forward();
+      if (!_alive) return;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (!_alive) return;
+      setState(() {
+        _crashed = false;
+        _crashAt = _makeCrashAt();
+        _flight.duration = _flightDuration(_crashAt);
+        _bets = _makeFakeBets();
+        _roundInitialPlayerCount = _bets.length;
+        _roundResolved = false;
+        for (final panel in _betPanels) {
+          panel.ticket = null;
+          panel.status = _PlayerBetStatus.none;
+        }
+      });
+    }
+  }
+
+  double _makeCrashAt() {
+    // A 1% edge-shaped random distribution keeps low crashes common and
+    // allows occasional high multipliers, as in the supplied round samples.
+    final raw = .99 / (1 - _random.nextDouble());
+    final bounded = raw.clamp(1.0, 80.91).toDouble();
+    return (bounded * 100).floorToDouble() / 100;
+  }
+
+  Duration _flightDuration(double crashAt) {
+    const logGrowthPerSecond = .082;
+    final milliseconds = (math.log(crashAt) / logGrowthPerSecond * 1000)
+        .round()
+        .clamp(500, 60000)
+        .toInt();
+    return Duration(milliseconds: milliseconds);
+  }
+
+  List<_BetInfo> _makeFakeBets() {
+    const colors = [
+      Color(0xFFBCA58A),
+      Color(0xFFD9B31D),
+      Color(0xFF95B6C4),
+      Color(0xFFE0E0D8),
+      Color(0xFF31A9B5),
+      Color(0xFFF2C834),
+      Color(0xFFD74957),
+      Color(0xFFF0C21B),
+      Color(0xFF7295A5),
+      Color(0xFFA5B7BC),
+      Color(0xFF8DBF63),
+      Color(0xFFBE82A4),
+      Color(0xFF69A5D0),
+      Color(0xFFD69A63),
+    ];
+    final previousAvatars =
+        _previousBets.take(14).map((bet) => bet.avatarUrl).toSet();
+    final avatarGroups = _makeProfilePhotoGroups();
+    for (final group in avatarGroups) {
+      group.shuffle(_random);
+    }
+    final avatarPool = <String>[];
+    while (avatarPool.length < 32) {
+      var addedInPass = false;
+      for (final group in avatarGroups) {
+        final freshPhoto = group.cast<String?>().firstWhere(
+              (url) =>
+                  url != null &&
+                  !previousAvatars.contains(url) &&
+                  !avatarPool.contains(url),
+              orElse: () => null,
+            );
+        if (freshPhoto != null) {
+          avatarPool.add(freshPhoto);
+          addedInPass = true;
+        }
+      }
+      if (!addedInPass) break;
+    }
+    if (avatarPool.isEmpty) {
+      avatarPool.addAll(avatarGroups.expand((group) => group.take(1)));
+    }
+    final count = 500 + _random.nextInt(1001);
+    final entries = <_BetInfo>[];
+    for (var i = 0; i < count; i++) {
+      final stake = 6000 + _random.nextDouble() * 40000;
+      final first = String.fromCharCode(97 + _random.nextInt(26));
+      final suffix = _random.nextInt(100).toString().padLeft(2, '0');
+      entries.add(_BetInfo(
+        avatarColor: colors[_random.nextInt(colors.length)],
+        avatarUrl: avatarPool[i % avatarPool.length],
+        name: '$first***$suffix',
+        stake: stake,
+        exitAt: null,
+      ));
+    }
+
+    // Keep at least 40% of the round's starting count visible. Space bot
+    // cashouts through the flight so the displayed count still falls gradually.
+    final minimumRemainingPlayers = (count * 40 / 100).ceil();
+    final botWinLimit = math.max(0, count - minimumRemainingPlayers).toInt();
+    const cashoutPacingWindow = .76;
+    const minCashoutSpacingMs = 500;
+    final durationMs = _flightDuration(_crashAt).inMilliseconds;
+    final pacedWinLimit = math
+        .max(
+          0,
+          (durationMs * cashoutPacingWindow / minCashoutSpacingMs).floor() - 1,
+        )
+        .toInt();
+    final winnerCount = math.min(botWinLimit, pacedWinLimit).toInt();
+    if (_crashAt > 1.05 && winnerCount > 0) {
+      final winnerIndexes = List<int>.generate(count, (index) => index)
+        ..shuffle(_random);
+      final firstProgress = .12;
+      final progressRange = cashoutPacingWindow;
+      for (var i = 0; i < winnerCount; i++) {
+        final progress =
+            firstProgress + progressRange * (i + 1) / (winnerCount + 1);
+        entries[winnerIndexes[i]].exitAt =
+            math.exp(math.log(_crashAt) * progress);
+      }
+    }
+
+    entries.sort((a, b) => b.stake.compareTo(a.stake));
+    for (var i = 0; i < math.min(14, entries.length); i++) {
+      entries[i].avatarUrl = avatarPool[i];
+    }
+    return entries;
+  }
+
+  String _randomAvatarUrl() {
+    final group = _makeProfilePhotoGroups()[_random.nextInt(5)];
+    return group[_random.nextInt(group.length)];
+  }
+
+  int get _activePlayers {
+    final activeCount = _bets
+        .where((bet) => bet.exitAt == null || bet.exitAt! > _multiplier)
+        .length;
+    final minimumCount = (_roundInitialPlayerCount * 40 / 100).ceil();
+    return math.max(minimumCount, activeCount).clamp(0, _bets.length).toInt();
+  }
+
+  List<_BetInfo> get _topCurrentPlayers {
+    final players = <_BetInfo>[
+      ..._bets.where((bet) => bet.isPlayer),
+      ..._bets.where((bet) => !bet.isPlayer).take(3),
+    ];
+    return players.take(3).toList();
+  }
+
+  bool _addPanelBet(int index, {bool activeImmediately = false}) {
+    final panel = _betPanels[index];
+    final stake = panel.stake;
+    if (panel.status != _PlayerBetStatus.none ||
+        !stake.isFinite ||
+        stake <= 0 ||
+        stake > _balance) {
+      return false;
+    }
+
+    final bet = _BetInfo(
+      avatarColor: const Color(0xFF7197AE),
+      avatarUrl: _randomAvatarUrl(),
+      name: index == 0 ? 'y***u' : 'y***2',
+      stake: stake,
+      exitAt: null,
+      isPlayer: true,
+    );
+    panel.ticket = bet;
+    panel.status =
+        activeImmediately ? _PlayerBetStatus.active : _PlayerBetStatus.pending;
+    _balance -= stake;
+    _bets.add(bet);
+    return true;
+  }
+
+  void _requestPanelBet(int index) {
+    if (_flying || _crashed) return;
+    final panel = _betPanels[index];
+    if (panel.stake <= 0) {
+      _showBetMessage('Saisis un montant valide.');
+      return;
+    }
+    if (panel.stake > _balance) {
+      _showBetMessage('Solde insuffisant.');
+      return;
+    }
+    setState(() => _addPanelBet(index));
+  }
+
+  void _handlePanelAction(int index) {
+    final status = _betPanels[index].status;
+    if (status == _PlayerBetStatus.active) {
+      _cashOutPanel(index);
+    } else if (status == _PlayerBetStatus.pending) {
+      _cancelPanelBet(index);
+    } else if (status == _PlayerBetStatus.none) {
+      _requestPanelBet(index);
+    }
+  }
+
+  void _cancelPanelBet(int index) {
+    final panel = _betPanels[index];
+    final bet = panel.ticket;
+    if (_flying ||
+        _crashed ||
+        panel.status != _PlayerBetStatus.pending ||
+        bet == null) {
+      return;
+    }
+    setState(() {
+      _bets.remove(bet);
+      _balance += bet.stake;
+      panel.ticket = null;
+      panel.status = _PlayerBetStatus.none;
+    });
+  }
+
+  void _cashOutPanel(int index) {
+    if (!_flying || _multiplier >= _crashAt) return;
+    final cashoutAt = (_multiplier * 100).floorToDouble() / 100;
+    setState(() => _settlePanelBet(index, cashoutAt));
+  }
+
+  bool _settlePanelBet(int index, double cashoutAt) {
+    final panel = _betPanels[index];
+    final bet = panel.ticket;
+    if (panel.status != _PlayerBetStatus.active || bet == null) return false;
+    bet.exitAt = cashoutAt;
+    panel.status = _PlayerBetStatus.cashedOut;
+    _balance += bet.stake * cashoutAt;
+    _cashoutNoticeTimer?.cancel();
+    _cashoutNotice = _CashoutNotice(
+      multiplier: cashoutAt,
+      amount: bet.stake * cashoutAt,
+    );
+    _cashoutNoticeTimer = Timer(const Duration(seconds: 4), () {
+      if (!mounted) return;
+      setState(() => _cashoutNotice = null);
+    });
+    return true;
+  }
+
+  void _dismissCashoutNotice() {
+    _cashoutNoticeTimer?.cancel();
+    setState(() => _cashoutNotice = null);
+  }
+
+  void _applyAutomaticCashouts() {
+    if (!_alive || !_flying) return;
+    var changed = false;
+    for (var i = 0; i < _betPanels.length; i++) {
+      final panel = _betPanels[i];
+      final target = panel.autoCashoutTarget;
+      if (panel.autoCashout &&
+          panel.status == _PlayerBetStatus.active &&
+          target > 1 &&
+          target < _crashAt &&
+          _multiplier >= target) {
+        changed = _settlePanelBet(i, target) || changed;
+      }
+    }
+    if (changed && mounted) setState(() {});
+  }
+
+  void _showBetMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 2),
+      ));
+  }
+
+  double get _multiplier => _flying
+      ? math.exp(math.log(_crashAt) * _flight.value)
+      : (_crashed ? _crashAt : 1.0);
+
+  @override
+  void dispose() {
+    _alive = false;
+    _flight.dispose();
+    _countdown.dispose();
+    _propeller.dispose();
+    _crashExit.dispose();
+    _cashoutNoticeTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = _layoutScale(context);
+    return Scaffold(
+      body: SafeArea(
+        child: Stack(
+          children: [
+            Column(
+              children: [
+                _TopControls(
+                  balance: _balance,
+                  onAddDemoCredits: () {
+                    setState(() => _balance += 10000);
+                    _showBetMessage('10 000 XAF de démonstration ajoutés.');
+                  },
+                ),
+                Expanded(
+                  child: ListView(
+                    padding: EdgeInsets.fromLTRB(0, 0, 0, 10 * scale),
+                    children: [
+                      _GameHeader(
+                        balance: _balance,
+                        onSignOut: widget.onSignOut,
+                        isAdmin: widget.isAdmin,
+                        onAdminHome: widget.onAdminHome,
+                      ),
+                      _HistoryStrip(values: _history),
+                      AnimatedBuilder(
+                        animation: Listenable.merge(
+                          [_flight, _countdown, _propeller, _crashExit],
+                        ),
+                        builder: (context, _) => _FlightSurface(
+                          progress:
+                              _flying ? _flight.value : (_crashed ? 1 : 0),
+                          flightElapsedSeconds: _flying || _crashed
+                              ? _flight.value *
+                                  (_flight.duration?.inMicroseconds ?? 0) /
+                                  Duration.microsecondsPerSecond
+                              : 0.0,
+                          exitProgress: _crashed ? _crashExit.value : 0,
+                          propellerScaleY: _propellerScaleY.value,
+                          countdown: _countdown.value,
+                          waiting: !_flying && !_crashed,
+                          flying: _flying,
+                          crashed: _crashed,
+                          multiplier: _multiplier,
+                          playerCount: _activePlayers,
+                          players: _topCurrentPlayers,
+                        ),
+                      ),
+                      SizedBox(height: 5 * scale),
+                      AnimatedBuilder(
+                        animation: _flight,
+                        builder: (context, _) => _BetPanel(
+                          key: const ValueKey('bet-panel-0'),
+                          model: _betPanels[0],
+                          isFlying: _flying,
+                          isCrashed: _crashed,
+                          multiplier: _multiplier,
+                          onStakeChanged: (value) =>
+                              setState(() => _betPanels[0].stake = value),
+                          onAutoBetChanged: (value) =>
+                              setState(() => _betPanels[0].autoBet = value),
+                          onAutoCashoutChanged: (value) =>
+                              setState(() => _betPanels[0].autoCashout = value),
+                          onAutoCashoutTargetChanged: (value) => setState(
+                              () => _betPanels[0].autoCashoutTarget = value),
+                          onPrimaryAction: () => _handlePanelAction(0),
+                        ),
+                      ),
+                      SizedBox(height: 5 * scale),
+                      AnimatedBuilder(
+                        animation: _flight,
+                        builder: (context, _) => _BetPanel(
+                          key: const ValueKey('bet-panel-1'),
+                          model: _betPanels[1],
+                          isFlying: _flying,
+                          isCrashed: _crashed,
+                          multiplier: _multiplier,
+                          onStakeChanged: (value) =>
+                              setState(() => _betPanels[1].stake = value),
+                          onAutoBetChanged: (value) =>
+                              setState(() => _betPanels[1].autoBet = value),
+                          onAutoCashoutChanged: (value) =>
+                              setState(() => _betPanels[1].autoCashout = value),
+                          onAutoCashoutTargetChanged: (value) => setState(
+                              () => _betPanels[1].autoCashoutTarget = value),
+                          onPrimaryAction: () => _handlePanelAction(1),
+                        ),
+                      ),
+                      SizedBox(height: 5 * scale),
+                      AnimatedBuilder(
+                        animation: _flight,
+                        builder: (context, _) => _BetsBoard(
+                          bets: _bets,
+                          previousBets: _previousBets,
+                          selected: _betsTab,
+                          onSelect: (tab) => setState(() => _betsTab = tab),
+                          multiplier: _multiplier,
+                          roundResolved: _roundResolved,
+                          activePlayers: _activePlayers,
+                        ),
+                      ),
+                      SizedBox(height: 4 * scale),
+                      const _FairPlayFooter(),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (_cashoutNotice != null)
+              Positioned(
+                top: 5 * scale,
+                left: 8 * scale,
+                right: 8 * scale,
+                child: _CashoutNoticeBanner(
+                  notice: _cashoutNotice!,
+                  onDismiss: _dismissCashoutNotice,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TopControls extends StatelessWidget {
+  const _TopControls({required this.balance, required this.onAddDemoCredits});
+
+  final double balance;
+  final VoidCallback onAddDemoCredits;
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = _layoutScale(context);
+    return SizedBox(
+      height: 58 * scale,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: 17 * scale),
+        child: Row(
+          children: [
+            Icon(Icons.arrow_back, size: 25 * scale),
+            const Spacer(),
+            Container(
+              padding: EdgeInsets.fromLTRB(
+                  13 * scale, 5 * scale, 5 * scale, 5 * scale),
+              decoration: BoxDecoration(
+                color: const Color(0xFF2A2B2F),
+                borderRadius: BorderRadius.circular(22),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${_formatMoney(balance)} F',
+                    style: TextStyle(
+                      fontSize: 14 * scale,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  SizedBox(width: 7 * scale),
+                  GestureDetector(
+                    onTap: onAddDemoCredits,
+                    child: Container(
+                      width: 25 * scale,
+                      height: 25 * scale,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF424DE7),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(Icons.add, size: 19 * scale),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(width: 13 * scale),
+            Container(
+              width: 30 * scale,
+              height: 28 * scale,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child:
+                  Icon(Icons.play_arrow, size: 20 * scale, color: Colors.black),
+            ),
+            SizedBox(width: 12 * scale),
+            Icon(Icons.star_border, size: 29 * scale),
+            SizedBox(width: 12 * scale),
+            Icon(Icons.fullscreen, size: 29 * scale),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GameHeader extends StatelessWidget {
+  const _GameHeader({
+    required this.balance,
+    required this.onSignOut,
+    required this.isAdmin,
+    this.onAdminHome,
+  });
+  final double balance;
+  final VoidCallback onSignOut;
+  final bool isAdmin;
+  final VoidCallback? onAdminHome;
+  @override
+  Widget build(BuildContext context) {
+    final scale = _layoutScale(context);
+    return Container(
+      height: 40 * scale,
+      color: const Color(0xFF151517),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 44 * scale,
+            height: 30 * scale,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: Image.asset(
+                'assets/avion.png',
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.high,
+              ),
+            ),
+          ),
+          SizedBox(width: 8 * scale),
+          Text(
+            'Aviator',
+            style: TextStyle(
+              fontFamily: 'serif',
+              fontStyle: FontStyle.italic,
+              fontWeight: FontWeight.w900,
+              fontSize: 22 * scale,
+              color: _red,
+              letterSpacing: -1.5 * scale,
+            ),
+          ),
+          const Spacer(),
+          Text(
+            '${_formatMoney(balance)} XAF',
+            style: TextStyle(
+              fontSize: 15 * scale,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          SizedBox(width: 10 * scale),
+          PopupMenuButton<String>(
+            tooltip: 'Menu du compte',
+            padding: EdgeInsets.zero,
+            constraints: BoxConstraints.tightFor(
+              width: 30 * scale,
+              height: 30 * scale,
+            ),
+            onSelected: (value) {
+              if (value == 'admin_home') onAdminHome?.call();
+              if (value == 'sign_out') onSignOut();
+            },
+            itemBuilder: (context) => [
+              if (isAdmin)
+                const PopupMenuItem<String>(
+                  value: 'admin_home',
+                  child: Text('Retour à l’administration'),
+                ),
+              const PopupMenuItem<String>(
+                value: 'sign_out',
+                child: Text('Se déconnecter'),
+              ),
+            ],
+            child: Container(
+              width: 30 * scale,
+              height: 30 * scale,
+              decoration: const BoxDecoration(
+                color: Color(0xFF202124),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(Icons.menu,
+                  color: const Color(0xFFE5E5E5), size: 18 * scale),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HistoryStrip extends StatelessWidget {
+  const _HistoryStrip({required this.values});
+  final List<double> values;
+  @override
+  Widget build(BuildContext context) {
+    final scale = _layoutScale(context);
+    return SizedBox(
+      height: 39 * scale,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: EdgeInsets.symmetric(horizontal: 12 * scale),
+        children: [
+          for (final value in values.take(7)) ...[
+            Center(
+              child: Text(
+                '${value.toStringAsFixed(2)}x',
+                style: TextStyle(
+                  color: value < 1.5
+                      ? const Color(0xFF55BDF3)
+                      : const Color(0xFFAD57EC),
+                  fontSize: 12 * scale,
+                ),
+              ),
+            ),
+            SizedBox(width: 12 * scale),
+          ],
+          Center(
+            child: Container(
+              padding: EdgeInsets.symmetric(
+                  horizontal: 11 * scale, vertical: 4 * scale),
+              decoration: BoxDecoration(
+                color: const Color(0xFF303136),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: const Text(
+                'â€¢â€¢â€¢',
+                style: TextStyle(color: Color(0xFFB7B7BC), fontSize: 10),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FlightSurface extends StatelessWidget {
+  const _FlightSurface({
+    required this.progress,
+    required this.flightElapsedSeconds,
+    required this.exitProgress,
+    required this.propellerScaleY,
+    required this.countdown,
+    required this.waiting,
+    required this.flying,
+    required this.crashed,
+    required this.multiplier,
+    required this.playerCount,
+    required this.players,
+  });
+  final double progress;
+  final double flightElapsedSeconds;
+  final double exitProgress;
+  final double propellerScaleY;
+  final double countdown;
+  final bool waiting;
+  final bool flying;
+  final bool crashed;
+  final double multiplier;
+  final int playerCount;
+  final List<_BetInfo> players;
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = _layoutScale(context);
+    return AspectRatio(
+      aspectRatio: 1.76,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(18 * scale),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final boardSize = Size(
+              constraints.maxWidth,
+              constraints.maxHeight,
+            );
+            final planeAnchor = _flightPlanePosition(boardSize, multiplier);
+            return Stack(
+              children: [
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _FlightPainter(
+                      progress: progress,
+                      flightElapsedSeconds: flightElapsedSeconds,
+                      isFlying: flying || crashed,
+                      multiplier: multiplier,
+                    ),
+                  ),
+                ),
+                if (flying || crashed)
+                  Positioned.fill(
+                    child: _FlightAirplane(
+                      anchor: planeAnchor,
+                      boardSize: boardSize,
+                      exitProgress: exitProgress,
+                      propellerScaleY: propellerScaleY,
+                    ),
+                  ),
+                if (waiting)
+                  Positioned(
+                    left: 8 * scale,
+                    bottom: 5 * scale,
+                    width: MediaQuery.sizeOf(context).width * .35,
+                    height: MediaQuery.sizeOf(context).width * .198,
+                    child: _AirplaneMark(propellerScaleY: propellerScaleY),
+                  ),
+                Center(
+                  child: waiting
+                      ? _PartnerRoundScreen(
+                          progress: countdown,
+                          propellerScaleY: propellerScaleY,
+                        )
+                      : Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (crashed)
+                              Text(
+                                'FLEW AWAY!',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12 * scale,
+                                  letterSpacing: 2 * scale,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            Text(
+                              '${multiplier.toStringAsFixed(2)}x',
+                              style: TextStyle(
+                                color: crashed ? _red : Colors.white,
+                                fontSize:
+                                    (MediaQuery.sizeOf(context).width * .19)
+                                        .clamp(58 * scale, 90 * scale)
+                                        .toDouble(),
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -3.5 * scale,
+                                height: 1.05,
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+                Positioned(
+                  right: 9 * scale,
+                  bottom: 9 * scale,
+                  child: Container(
+                    padding: EdgeInsets.fromLTRB(
+                        5 * scale, 3 * scale, 11 * scale, 3 * scale),
+                    decoration: BoxDecoration(
+                      color: const Color(0xDD151518),
+                      borderRadius: BorderRadius.circular(24 * scale),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _AvatarStack(players: players, size: 31 * scale),
+                        SizedBox(width: 7 * scale),
+                        Text(
+                          '$playerCount',
+                          style: TextStyle(fontSize: 14 * scale),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _CashoutNotice {
+  const _CashoutNotice({required this.multiplier, required this.amount});
+
+  final double multiplier;
+  final double amount;
+}
+
+class _CashoutNoticeBanner extends StatelessWidget {
+  const _CashoutNoticeBanner({
+    required this.notice,
+    required this.onDismiss,
+  });
+
+  final _CashoutNotice notice;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = _layoutScale(context);
+    return Container(
+      height: 48 * scale,
+      padding: EdgeInsets.fromLTRB(5 * scale, 3 * scale, 4 * scale, 3 * scale),
+      decoration: BoxDecoration(
+        color: const Color(0xDC18331F),
+        border: Border.all(
+          color: const Color(0xFF38A94E),
+          width: 1 * scale,
+        ),
+        borderRadius: BorderRadius.circular(28 * scale),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0x77000000),
+            blurRadius: 8 * scale,
+            offset: Offset(0, 2 * scale),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 25 * scale,
+            height: 25 * scale,
+            child: Image.asset(
+              'assets/avion.png',
+              fit: BoxFit.contain,
+              filterQuality: FilterQuality.high,
+            ),
+          ),
+          SizedBox(width: 4 * scale),
+          Expanded(
+            flex: 6,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  'You have cashed out!',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11 * scale,
+                    height: 1.1,
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  '${notice.multiplier.toStringAsFixed(2)}x',
+                  style: TextStyle(
+                    fontSize: 17 * scale,
+                    height: 1.05,
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(width: 4 * scale),
+          Expanded(
+            flex: 4,
+            child: Container(
+              height: 39 * scale,
+              decoration: BoxDecoration(
+                color: const Color(0xFF4DBD0B),
+                borderRadius: BorderRadius.circular(24 * scale),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Positioned(
+                    left: 3 * scale,
+                    child: Icon(
+                      Icons.star_border_rounded,
+                      size: 17 * scale,
+                      color: const Color(0x99FFFFFF),
+                    ),
+                  ),
+                  Positioned(
+                    right: 3 * scale,
+                    child: Icon(
+                      Icons.star_border_rounded,
+                      size: 17 * scale,
+                      color: const Color(0x99FFFFFF),
+                    ),
+                  ),
+                  Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        'Win XAF',
+                        style: TextStyle(
+                          fontSize: 10 * scale,
+                          height: 1,
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          _formatMoney(notice.amount),
+                          style: TextStyle(
+                            fontSize: 17 * scale,
+                            height: 1.15,
+                            color: Colors.white,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 34 * scale,
+            height: 40 * scale,
+            child: IconButton(
+              onPressed: onDismiss,
+              padding: EdgeInsets.zero,
+              constraints: BoxConstraints.tightFor(
+                width: 34 * scale,
+                height: 40 * scale,
+              ),
+              splashRadius: 16 * scale,
+              icon: Icon(Icons.close, size: 20 * scale, color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PartnerRoundScreen extends StatelessWidget {
+  const _PartnerRoundScreen({
+    required this.progress,
+    required this.propellerScaleY,
+  });
+
+  final double progress;
+  final double propellerScaleY;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) {
+          final scale = (constraints.maxWidth / 464).clamp(.6, 1.25).toDouble();
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                height: 52 * scale,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      'UFC',
+                      style: TextStyle(
+                        color: _red,
+                        fontSize: 40 * scale,
+                        fontWeight: FontWeight.w900,
+                        fontStyle: FontStyle.italic,
+                      ),
+                    ),
+                    SizedBox(width: 9 * scale),
+                    Container(
+                      width: 2 * scale,
+                      height: 44 * scale,
+                      color: Colors.white,
+                    ),
+                    SizedBox(width: 9 * scale),
+                    SizedBox(
+                      width: 70 * scale,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 60 * scale,
+                            height: 34 * scale,
+                            child: _AirplaneMark(
+                              propellerScaleY: propellerScaleY,
+                            ),
+                          ),
+                          Text(
+                            'Aviator',
+                            style: TextStyle(
+                              color: _red,
+                              fontSize: 18 * scale,
+                              height: 1,
+                              fontWeight: FontWeight.w900,
+                              fontStyle: FontStyle.italic,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(height: 15 * scale),
+              Text(
+                'OFFICIAL PARTNERS',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 16 * scale,
+                  height: 1,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: .2 * scale,
+                ),
+              ),
+              SizedBox(height: 6 * scale),
+              SizedBox(
+                width: 264 * scale,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8 * scale),
+                  child: LinearProgressIndicator(
+                    value: 1 - progress,
+                    minHeight: 4 * scale,
+                    backgroundColor: const Color(0xFF35353A),
+                    color: _red,
+                  ),
+                ),
+              ),
+              SizedBox(height: 11 * scale),
+              Container(
+                width: 142 * scale,
+                height: 97 * scale,
+                padding: EdgeInsets.symmetric(
+                  horizontal: 7 * scale,
+                  vertical: 6 * scale,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF21300F),
+                  border: Border.all(
+                    color: const Color(0xFF6EA43A),
+                    width: 2 * scale,
+                  ),
+                  borderRadius: BorderRadius.circular(12 * scale),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.blur_on,
+                            color: Colors.white, size: 18 * scale),
+                        SizedBox(width: 5 * scale),
+                        Text(
+                          'SPRIBE',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 20 * scale,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                    SizedBox(height: 4 * scale),
+                    Container(
+                      height: 25 * scale,
+                      padding: EdgeInsets.symmetric(horizontal: 7 * scale),
+                      decoration: BoxDecoration(
+                        border: Border.all(
+                          color: const Color(0xFF6EA43A),
+                          width: 1.5 * scale,
+                        ),
+                        borderRadius: BorderRadius.circular(12 * scale),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Official Game',
+                            style: TextStyle(
+                              color: const Color(0xFF8BC34A),
+                              fontSize: 12 * scale,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          SizedBox(width: 4 * scale),
+                          Icon(Icons.check_circle,
+                              color: const Color(0xFF42D84C), size: 16 * scale),
+                        ],
+                      ),
+                    ),
+                    SizedBox(height: 3 * scale),
+                    Text(
+                      'Since 2019',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 10 * scale,
+                        height: 1,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      );
+}
+
+Offset _flightPlanePosition(Size size, double multiplier) {
+  // The early points come from 2k.mp4; points from 5.90x onward come from
+  // ok.mp4. Both sets use the plane's sampled screen position.
+  const keys = <(double, double, double)>[
+    (1.00, 0.015, 0.940),
+    (1.09, 0.152, 0.807),
+    (1.19, 0.250, 0.659),
+    (1.29, 0.300, 0.537),
+    (1.40, 0.406, 0.420),
+    (1.52, 0.454, 0.337),
+    (1.65, 0.488, 0.280),
+    (1.80, 0.511, 0.250),
+    (1.95, 0.529, 0.280),
+    (2.12, 0.602, 0.498),
+    (2.31, 0.656, 0.650),
+    (2.51, 0.677, 0.733),
+    (2.72, 0.684, 0.759),
+    (2.96, 0.672, 0.720),
+    (3.22, 0.650, 0.615),
+    (3.50, 0.579, 0.446),
+    (3.80, 0.527, 0.280),
+    (4.13, 0.595, 0.498),
+    (4.23, 0.618, 0.554),
+    (4.88, 0.722, 0.637),
+    (5.30, 0.665, 0.525),
+    (5.76, 0.645, 0.460),
+    (5.90, 0.659, 0.633),
+    (6.41, 0.670, 0.663),
+    (6.97, 0.664, 0.641),
+    (7.51, 0.645, 0.572),
+    (8.23, 0.601, 0.437),
+    (9.02, 0.548, 0.241),
+    (9.72, 0.589, 0.398),
+    (10.56, 0.678, 0.554),
+    (11.47, 0.670, 0.637),
+    (12.46, 0.689, 0.667),
+    (13.54, 0.684, 0.646),
+    (14.71, 0.662, 0.572),
+    (15.99, 0.601, 0.433),
+    (17.23, 0.553, 0.259),
+    (18.26, 0.670, 0.534),
+    (21.74, 0.600, 0.445),
+    (23.62, 0.601, 0.309),
+    (24.42, 0.601, 0.309),
+  ];
+  final boundedMultiplier =
+      multiplier.clamp(keys.first.$1, keys.last.$1).toDouble();
+  final logMultiplier = math.log(boundedMultiplier);
+  var segment = 0;
+  while (
+      segment < keys.length - 2 && boundedMultiplier > keys[segment + 1].$1) {
+    segment++;
+  }
+  final (m0, x0, y0) = keys[segment];
+  final (m1, x1, y1) = keys[segment + 1];
+  final (mp, xp, yp) = keys[segment > 0 ? segment - 1 : 0];
+  final (mn, xn, yn) =
+      keys[segment + 2 < keys.length ? segment + 2 : keys.length - 1];
+  final t0 = math.log(m0);
+  final t1 = math.log(m1);
+  final tp = math.log(mp);
+  final tn = math.log(mn);
+  final u = ((logMultiplier - t0) / (t1 - t0)).clamp(0.0, 1.0).toDouble();
+  final x = _smoothFlightKey(u, t0, t1, xp, x0, x1, xn, tp, tn);
+  final y = _smoothFlightKey(u, t0, t1, yp, y0, y1, yn, tp, tn);
+  // Keep the supplied transparent logo and its rotating propeller in frame.
+  final scale = size.width * .28 / _planeSourceWidth;
+  final maxX = size.width - size.width * .013 - _planeRightEdge * scale - 2;
+  return Offset(
+    (size.width * x).clamp(0.0, maxX).toDouble(),
+    size.height * y,
+  );
+}
+
+double _smoothFlightKey(double u, double t0, double t1, double before,
+    double start, double end, double after, double tp, double tn) {
+  final m0 = (end - before) / (t1 - tp);
+  final m1 = (after - start) / (tn - t0);
+  final u2 = u * u;
+  final u3 = u2 * u;
+  return (2 * u3 - 3 * u2 + 1) * start +
+      (u3 - 2 * u2 + u) * m0 * (t1 - t0) +
+      (-2 * u3 + 3 * u2) * end +
+      (u3 - u2) * m1 * (t1 - t0);
+}
+
+class _FlightPainter extends CustomPainter {
+  const _FlightPainter({
+    required this.progress,
+    required this.flightElapsedSeconds,
+    required this.isFlying,
+    required this.multiplier,
+  });
+  final double progress;
+  final double flightElapsedSeconds;
+  final bool isFlying;
+  final double multiplier;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    canvas.drawRect(rect, Paint()..color = const Color(0xFF08090B));
+    final plane =
+        progress > 0 ? _flightPlanePosition(size, multiplier) : Offset.zero;
+
+    canvas.save();
+    canvas.clipRRect(RRect.fromRectAndRadius(rect, const Radius.circular(18)));
+    final origin = Offset(0, size.height);
+    final maxRadius = math.sqrt(
+      size.width * size.width + size.height * size.height,
+    );
+    // Keep the fan clipped to the playfield's upper-right quarter. The stripe
+    // phase wraps by two bands, so the pattern keeps sliding without rotating
+    // the whole fan out of view during a long round.
+    const fanStart = -math.pi / 2;
+    const fanSweep = math.pi / 2;
+    const bandCount = 26;
+    final bandWidth = fanSweep / bandCount;
+    final phase = (-flightElapsedSeconds * _rayDriftRadiansPerSecond)
+        .remainder(bandWidth * 2);
+    final fan = Path()
+      ..moveTo(origin.dx, origin.dy)
+      ..lineTo(
+        origin.dx + math.cos(fanStart) * maxRadius * 1.7,
+        origin.dy + math.sin(fanStart) * maxRadius * 1.7,
+      )
+      ..lineTo(
+        origin.dx + math.cos(fanStart + fanSweep) * maxRadius * 1.7,
+        origin.dy + math.sin(fanStart + fanSweep) * maxRadius * 1.7,
+      )
+      ..close();
+    canvas.save();
+    canvas.clipPath(fan);
+    for (var i = 0; i < bandCount + 2; i++) {
+      final angle = fanStart + phase + i * bandWidth;
+      final nextAngle = angle + bandWidth;
+      final p1 =
+          origin + Offset(math.cos(angle), math.sin(angle)) * maxRadius * 1.7;
+      final p2 = origin +
+          Offset(math.cos(nextAngle), math.sin(nextAngle)) * maxRadius * 1.7;
+      final band = Path()
+        ..moveTo(origin.dx, origin.dy)
+        ..lineTo(p1.dx, p1.dy)
+        ..lineTo(p2.dx, p2.dy)
+        ..close();
+      canvas.drawPath(
+        band,
+        Paint()
+          ..color =
+              i.isEven ? const Color(0xFF17171B) : const Color(0xFF050506),
+      );
+    }
+    canvas.restore();
+
+    if (isFlying) {
+      final purpleShift = ((math.log(multiplier) - math.log(1.95)) /
+              (math.log(2.20) - math.log(1.95)))
+          .clamp(0.0, 1.0)
+          .toDouble();
+      final glowColor = Color.lerp(
+        const Color(0xFF38B9FF),
+        const Color(0xFFB116E8),
+        purpleShift,
+      )!;
+      final pulse = 1 + .035 * math.sin(progress * math.pi * 48);
+      final glowCenter = Offset(
+        (plane.dx + size.width * .14).clamp(0.0, size.width).toDouble(),
+        (plane.dy - size.height * .12).clamp(0.0, size.height).toDouble(),
+      );
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [
+              glowColor.withValues(alpha: .38),
+              glowColor.withValues(alpha: .12),
+              glowColor.withValues(alpha: 0),
+            ],
+            stops: const [0, .44, 1],
+          ).createShader(
+            Rect.fromCircle(
+              center: glowCenter,
+              radius: size.width * .40 * pulse,
+            ),
+          ),
+      );
+    }
+
+    if (isFlying) {
+      // End the curve at the rear tip of the plane, not beside it.
+      final end = Offset(
+        plane.dx + size.width * .28 * (4 / 300),
+        plane.dy + size.height * .015,
+      );
+      final curve = Path()
+        ..moveTo(0, size.height)
+        ..cubicTo(
+          end.dx * .15,
+          size.height,
+          end.dx * .72,
+          end.dy + end.dx * .14,
+          end.dx,
+          end.dy,
+        );
+      final area = Path.from(curve)
+        ..lineTo(end.dx, size.height)
+        ..lineTo(0, size.height)
+        ..close();
+      canvas.drawPath(
+        area,
+        Paint()
+          ..color = const Color(0xA9A90039)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(
+        curve,
+        Paint()
+          ..color = _red
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3
+          ..strokeCap = StrokeCap.round
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.4),
+      );
+    }
+    canvas.restore();
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(18)),
+      Paint()
+        ..color = const Color(0xFF343438)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _FlightPainter oldDelegate) =>
+      oldDelegate.progress != progress ||
+      oldDelegate.flightElapsedSeconds != flightElapsedSeconds ||
+      oldDelegate.isFlying != isFlying ||
+      oldDelegate.multiplier != multiplier;
+}
+
+class _AirplaneBodyImage extends StatelessWidget {
+  const _AirplaneBodyImage({required this.width, required this.height});
+
+  final double width;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final fullImageWidth = width / _planeAssetWidthFraction;
+    return SizedBox(
+      width: width,
+      height: height,
+      child: ClipRect(
+        child: OverflowBox(
+          alignment: Alignment.centerLeft,
+          minWidth: fullImageWidth,
+          maxWidth: fullImageWidth,
+          minHeight: height,
+          maxHeight: height,
+          child: Image.asset(
+            'assets/avion.png',
+            width: fullImageWidth,
+            height: height,
+            fit: BoxFit.fill,
+            filterQuality: FilterQuality.high,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TwoBladePropeller extends StatefulWidget {
+  const _TwoBladePropeller({required this.size, required this.scaleY});
+
+  final double size;
+  final double scaleY;
+
+  @override
+  State<_TwoBladePropeller> createState() => _TwoBladePropellerState();
+}
+
+class _TwoBladePropellerState extends State<_TwoBladePropeller> {
+  ui.Image? _logo;
+  late final ImageStream _logoStream;
+  late final ImageStreamListener _logoListener;
+
+  @override
+  void initState() {
+    super.initState();
+    _logoListener = ImageStreamListener((imageInfo, synchronousCall) {
+      if (!mounted) return;
+      setState(() => _logo = imageInfo.image);
+    });
+    _logoStream = const AssetImage('assets/avion.png')
+        .resolve(const ImageConfiguration());
+    _logoStream.addListener(_logoListener);
+  }
+
+  @override
+  void dispose() {
+    _logoStream.removeListener(_logoListener);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: widget.size,
+        height: widget.size,
+        child: CustomPaint(
+          painter: _TwoBladePropellerPainter(
+            logo: _logo,
+            scaleY: widget.scaleY,
+          ),
+        ),
+      );
+}
+
+class _TwoBladePropellerPainter extends CustomPainter {
+  const _TwoBladePropellerPainter({required this.logo, required this.scaleY});
+
+  static const _axisInLogo = Offset(1798, 360);
+  static const _upperBlade = Rect.fromLTRB(1735, 16, 1885, 323);
+  static const _lowerBlade = Rect.fromLTRB(1735, 453, 1890, 810);
+
+  final ui.Image? logo;
+  final double scaleY;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final image = logo;
+    if (image == null) return;
+
+    final planeScale = size.shortestSide / _planePropellerSize;
+    final imageScale = planeScale *
+        (_planeSourceWidth / _planeAssetWidthFraction / _planeAssetPixelWidth);
+    final center = Offset(size.width / 2, size.height / 2);
+    final bladePaint = Paint()..filterQuality = FilterQuality.high;
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(_propellerTiltRadians);
+    canvas.scale(1, scaleY);
+    _drawBlade(canvas, image, _upperBlade, imageScale, bladePaint);
+    _drawBlade(canvas, image, _lowerBlade, imageScale, bladePaint);
+    canvas.restore();
+
+    final hub = Rect.fromCenter(
+      center: center,
+      width: size.width * .075,
+      height: size.height * .045,
+    );
+    canvas.drawOval(
+      hub,
+      Paint()
+        ..color = _page
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawOval(
+      hub,
+      Paint()
+        ..color = _red
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = size.width * .006
+        ..isAntiAlias = true,
+    );
+  }
+
+  void _drawBlade(
+    Canvas canvas,
+    ui.Image image,
+    Rect source,
+    double imageScale,
+    Paint paint,
+  ) {
+    final destination = Rect.fromLTRB(
+      (source.left - _axisInLogo.dx) * imageScale,
+      (source.top - _axisInLogo.dy) * imageScale,
+      (source.right - _axisInLogo.dx) * imageScale,
+      (source.bottom - _axisInLogo.dy) * imageScale,
+    );
+    canvas.drawImageRect(image, source, destination, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _TwoBladePropellerPainter oldDelegate) =>
+      oldDelegate.logo != logo || oldDelegate.scaleY != scaleY;
+}
+
+class _FlightAirplane extends StatelessWidget {
+  const _FlightAirplane({
+    required this.anchor,
+    required this.boardSize,
+    required this.exitProgress,
+    required this.propellerScaleY,
+  });
+
+  final Offset anchor;
+  final Size boardSize;
+  final double exitProgress;
+  final double propellerScaleY;
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = boardSize.width * .28 / _planeSourceWidth;
+    final bodyWidth = _planeSourceWidth * scale;
+    final bodyHeight = bodyWidth /
+        _planeAssetWidthFraction *
+        _planeAssetPixelHeight /
+        _planeAssetPixelWidth;
+    final exitOffset =
+        boardSize.width * 1.15 * Curves.easeInCubic.transform(exitProgress);
+    final planeLeft =
+        anchor.dx + boardSize.width * .013 - 7 * scale + exitOffset;
+    final planeTop = anchor.dy + boardSize.height * .015 - 163 * scale;
+    final propellerSize = _planePropellerSize * scale;
+
+    return Stack(
+      children: [
+        Positioned(
+          left: planeLeft + _planePropellerCenterX * scale - propellerSize / 2,
+          top: planeTop + _planePropellerCenterY * scale - propellerSize / 2,
+          width: propellerSize,
+          height: propellerSize,
+          child: _TwoBladePropeller(
+            size: propellerSize,
+            scaleY: propellerScaleY,
+          ),
+        ),
+        Positioned(
+          left: planeLeft,
+          top: planeTop,
+          width: bodyWidth,
+          height: bodyHeight,
+          child: _AirplaneBodyImage(width: bodyWidth, height: bodyHeight),
+        ),
+      ],
+    );
+  }
+}
+
+class _AirplaneMark extends StatelessWidget {
+  const _AirplaneMark({required this.propellerScaleY});
+
+  final double propellerScaleY;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) {
+          final scale = math.min(
+            constraints.maxWidth / (_planeRightEdge + 7),
+            constraints.maxHeight / _planeSourceHeight,
+          );
+          final bodyWidth = _planeSourceWidth * scale;
+          final bodyHeight = bodyWidth /
+              _planeAssetWidthFraction *
+              _planeAssetPixelHeight /
+              _planeAssetPixelWidth;
+          final propellerSize = _planePropellerSize * scale;
+          final left =
+              (constraints.maxWidth - (_planeRightEdge + 7) * scale) / 2;
+          final top = (constraints.maxHeight - _planeSourceHeight * scale) / 2 +
+              (_planeSourceHeight * scale - bodyHeight) / 2;
+          return Stack(
+            children: [
+              Positioned(
+                left: left + _planePropellerCenterX * scale - propellerSize / 2,
+                top: top + _planePropellerCenterY * scale - propellerSize / 2,
+                width: propellerSize,
+                height: propellerSize,
+                child: _TwoBladePropeller(
+                  size: propellerSize,
+                  scaleY: propellerScaleY,
+                ),
+              ),
+              Positioned(
+                left: left,
+                top: top,
+                width: bodyWidth,
+                height: bodyHeight,
+                child: _AirplaneBodyImage(
+                  width: bodyWidth,
+                  height: bodyHeight,
+                ),
+              ),
+            ],
+          );
+        },
+      );
+}
+
+enum _PlayerBetStatus { none, pending, active, cashedOut, lost }
+
+class _BetPanelModel {
+  double stake = 50;
+  bool autoMode = false;
+  bool autoBet = false;
+  bool autoCashout = false;
+  double autoCashoutTarget = 1.10;
+  _PlayerBetStatus status = _PlayerBetStatus.none;
+  _BetInfo? ticket;
+}
+
+class _BetPanel extends StatefulWidget {
+  const _BetPanel({
+    super.key,
+    required this.model,
+    required this.isFlying,
+    required this.isCrashed,
+    required this.multiplier,
+    required this.onStakeChanged,
+    required this.onAutoBetChanged,
+    required this.onAutoCashoutChanged,
+    required this.onAutoCashoutTargetChanged,
+    required this.onPrimaryAction,
+  });
+
+  final _BetPanelModel model;
+  final bool isFlying;
+  final bool isCrashed;
+  final double multiplier;
+  final ValueChanged<double> onStakeChanged;
+  final ValueChanged<bool> onAutoBetChanged;
+  final ValueChanged<bool> onAutoCashoutChanged;
+  final ValueChanged<double> onAutoCashoutTargetChanged;
+  final VoidCallback onPrimaryAction;
+
+  @override
+  State<_BetPanel> createState() => _BetPanelState();
+}
+
+class _BetPanelState extends State<_BetPanel> {
+  late final TextEditingController _amount;
+  late final TextEditingController _target;
+
+  double get _stake => double.tryParse(_amount.text.replaceAll(',', '.')) ?? 0;
+  double get _targetMultiplier =>
+      double.tryParse(_target.text.replaceAll(',', '.')) ?? 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _amount =
+        TextEditingController(text: widget.model.stake.toStringAsFixed(0));
+    _target = TextEditingController(
+      text: widget.model.autoCashoutTarget.toStringAsFixed(2),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _BetPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.model.stake != widget.model.stake &&
+        _stake != widget.model.stake) {
+      _amount.text = widget.model.stake.toStringAsFixed(2);
+    }
+    if (oldWidget.model.autoCashoutTarget != widget.model.autoCashoutTarget &&
+        _targetMultiplier != widget.model.autoCashoutTarget) {
+      _target.text = widget.model.autoCashoutTarget.toStringAsFixed(2);
+    }
+  }
+
+  void _adjust(double value) {
+    final adjusted = value.clamp(0, 100000000).toDouble();
+    _amount.text = adjusted.toStringAsFixed(adjusted % 1 == 0 ? 0 : 2);
+    widget.onStakeChanged(adjusted);
+    setState(() {});
+  }
+
+  bool get _actionEnabled {
+    switch (widget.model.status) {
+      case _PlayerBetStatus.none:
+      case _PlayerBetStatus.pending:
+        return !widget.isFlying && !widget.isCrashed;
+      case _PlayerBetStatus.active:
+        return widget.isFlying && widget.multiplier < 80.91;
+      case _PlayerBetStatus.cashedOut:
+      case _PlayerBetStatus.lost:
+        return false;
+    }
+  }
+
+  String get _buttonTitle {
+    switch (widget.model.status) {
+      case _PlayerBetStatus.none:
+        return 'Bet';
+      case _PlayerBetStatus.pending:
+        return 'Cancel';
+      case _PlayerBetStatus.active:
+        return 'Cash Out';
+      case _PlayerBetStatus.cashedOut:
+        return 'Cashed Out';
+      case _PlayerBetStatus.lost:
+        return 'Lost';
+    }
+  }
+
+  double get _buttonAmount {
+    final ticket = widget.model.ticket;
+    if (widget.model.status == _PlayerBetStatus.active) {
+      return widget.model.stake * widget.multiplier;
+    }
+    if (widget.model.status == _PlayerBetStatus.cashedOut && ticket != null) {
+      return ticket.win;
+    }
+    if (widget.model.status == _PlayerBetStatus.lost) return 0;
+    return widget.model.stake;
+  }
+
+  bool get _showButtonAmount => widget.model.status != _PlayerBetStatus.pending;
+
+  @override
+  void dispose() {
+    _amount.dispose();
+    _target.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = _layoutScale(context);
+    final status = widget.model.status;
+    final buttonColor = switch (status) {
+      _PlayerBetStatus.pending => const Color(0xFFD0001B),
+      _PlayerBetStatus.active ||
+      _PlayerBetStatus.cashedOut =>
+        const Color(0xFFCF7100),
+      _PlayerBetStatus.lost => const Color(0xFF38393E),
+      _ => _green,
+    };
+    return Container(
+      padding: EdgeInsets.fromLTRB(9 * scale, 8 * scale, 9 * scale, 10 * scale),
+      decoration: BoxDecoration(
+        color: _panel,
+        borderRadius: BorderRadius.circular(16 * scale),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              const Spacer(flex: 2),
+              Expanded(
+                flex: 6,
+                child: Container(
+                  height: 32 * scale,
+                  padding: EdgeInsets.all(2 * scale),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF101114),
+                    borderRadius: BorderRadius.circular(22 * scale),
+                  ),
+                  child: Row(
+                    children: [
+                      _modeButton('Bet', !widget.model.autoMode, () {
+                        if (status == _PlayerBetStatus.none) {
+                          setState(() => widget.model.autoMode = false);
+                        }
+                      }, scale),
+                      _modeButton('Auto', widget.model.autoMode, () {
+                        if (status == _PlayerBetStatus.none) {
+                          setState(() => widget.model.autoMode = true);
+                        }
+                      }, scale),
+                    ],
+                  ),
+                ),
+              ),
+              const Spacer(flex: 2),
+              Icon(
+                Icons.remove_circle_outline,
+                size: 18 * scale,
+                color: Color(0xFF77777E),
+              ),
+            ],
+          ),
+          SizedBox(height: 7 * scale),
+          Row(
+            children: [
+              Expanded(
+                flex: 8,
+                child: Column(
+                  children: [
+                    Container(
+                      height: 38 * scale,
+                      padding: EdgeInsets.symmetric(horizontal: 4 * scale),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF101114),
+                        borderRadius: BorderRadius.circular(24 * scale),
+                      ),
+                      child: Row(
+                        children: [
+                          _stepButton('−', () => _adjust(_stake - 10), scale),
+                          Expanded(
+                            child: TextField(
+                              controller: _amount,
+                              onChanged: (_) {
+                                widget.onStakeChanged(_stake);
+                                setState(() {});
+                              },
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 16 * scale,
+                                fontWeight: FontWeight.w700,
+                              ),
+                              decoration: const InputDecoration(
+                                border: InputBorder.none,
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          _stepButton('+', () => _adjust(_stake + 10), scale),
+                        ],
+                      ),
+                    ),
+                    SizedBox(height: 5 * scale),
+                    Row(children: [_quick('100', scale), _quick('200', scale)]),
+                    SizedBox(height: 4 * scale),
+                    Row(children: [
+                      _quick('500', scale),
+                      _quick('10,000', scale)
+                    ]),
+                  ],
+                ),
+              ),
+              SizedBox(width: 9 * scale),
+              Expanded(
+                flex: 11,
+                child: SizedBox(
+                  height: 88 * scale,
+                  child: ElevatedButton(
+                    onPressed: _actionEnabled ? widget.onPrimaryAction : null,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: buttonColor,
+                      disabledBackgroundColor:
+                          buttonColor.withValues(alpha: .62),
+                      foregroundColor: Colors.white,
+                      disabledForegroundColor: Colors.white70,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12 * scale),
+                        side: BorderSide(
+                          color: switch (status) {
+                            _PlayerBetStatus.pending => const Color(0xFFFF697B),
+                            _PlayerBetStatus.active ||
+                            _PlayerBetStatus.cashedOut =>
+                              const Color(0xFFFFD6A8),
+                            _PlayerBetStatus.lost => const Color(0xFF65666A),
+                            _ => const Color(0xFF9AFF79),
+                          },
+                          width: status == _PlayerBetStatus.pending ||
+                                  status == _PlayerBetStatus.active
+                              ? 2
+                              : 1,
+                        ),
+                      ),
+                      padding: EdgeInsets.zero,
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          _buttonTitle,
+                          style: TextStyle(
+                            fontSize:
+                                (status == _PlayerBetStatus.active ? 22 : 21) *
+                                    scale,
+                            fontWeight: FontWeight.w400,
+                          ),
+                        ),
+                        if (_showButtonAmount)
+                          Text(
+                            '${_formatMoney(_buttonAmount)} XAF',
+                            style: TextStyle(
+                              fontSize: (status == _PlayerBetStatus.active
+                                      ? 21
+                                      : 15) *
+                                  scale,
+                              fontWeight: FontWeight.w400,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (widget.model.autoMode) ...[
+            Container(
+              margin: EdgeInsets.only(top: 10 * scale),
+              padding: EdgeInsets.fromLTRB(8 * scale, 6 * scale, 0, 0),
+              decoration: const BoxDecoration(
+                border: Border(
+                  top: BorderSide(color: Color(0xFF28292D)),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: 4,
+                    child: _autoOption(
+                      'Auto bet',
+                      widget.model.autoBet,
+                      widget.onAutoBetChanged,
+                      scale,
+                    ),
+                  ),
+                  SizedBox(width: 4 * scale),
+                  Expanded(
+                    flex: 6,
+                    child: _autoOption(
+                      'Auto Cash Out',
+                      widget.model.autoCashout,
+                      widget.onAutoCashoutChanged,
+                      scale,
+                    ),
+                  ),
+                  SizedBox(width: 4 * scale),
+                  SizedBox(
+                    width: 82 * scale,
+                    height: 32 * scale,
+                    child: Container(
+                      padding: EdgeInsets.symmetric(horizontal: 6 * scale),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF101114),
+                        borderRadius: BorderRadius.circular(20 * scale),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _target,
+                              textAlign: TextAlign.center,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                              style: TextStyle(
+                                fontSize: 12 * scale,
+                                fontWeight: FontWeight.w700,
+                              ),
+                              decoration: const InputDecoration(
+                                border: InputBorder.none,
+                                isDense: true,
+                                hintText: '1.10',
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                              onChanged: (_) =>
+                                  widget.onAutoCashoutTargetChanged(
+                                _targetMultiplier,
+                              ),
+                            ),
+                          ),
+                          GestureDetector(
+                            onTap: _clearAutoCashoutTarget,
+                            child: Icon(
+                              Icons.close,
+                              size: 15 * scale,
+                              color: Color(0xFF77777E),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _clearAutoCashoutTarget() {
+    _target.clear();
+    widget.onAutoCashoutTargetChanged(0);
+  }
+
+  Widget _autoOption(String label, bool value, ValueChanged<bool> onChanged,
+          double scale) =>
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  fontSize: 11 * scale, color: const Color(0xFFB9B9BE)),
+            ),
+          ),
+          SizedBox(
+            width: 38 * scale,
+            height: 30 * scale,
+            child: Transform.scale(
+              scale: .62,
+              child: Switch(
+                value: value,
+                onChanged: onChanged,
+                activeThumbColor: _green,
+                activeTrackColor: _green.withValues(alpha: .35),
+                inactiveThumbColor: const Color(0xFF44464B),
+                inactiveTrackColor: const Color(0xFF141518),
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+          ),
+        ],
+      );
+
+  Widget _modeButton(
+          String label, bool selected, VoidCallback action, double scale) =>
+      Expanded(
+        child: GestureDetector(
+          onTap: action,
+          child: Container(
+            alignment: Alignment.center,
+            height: 30 * scale,
+            decoration: BoxDecoration(
+              color: selected ? const Color(0xFF303136) : Colors.transparent,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected ? Colors.white : const Color(0xFF92929A),
+                fontSize: 12 * scale,
+              ),
+            ),
+          ),
+        ),
+      );
+
+  Widget _stepButton(String label, VoidCallback action, double scale) =>
+      GestureDetector(
+        onTap: action,
+        child: Container(
+          width: 29 * scale,
+          height: 29 * scale,
+          alignment: Alignment.center,
+          decoration: const BoxDecoration(
+            color: Color(0xFF292A2F),
+            shape: BoxShape.circle,
+          ),
+          child: Text(
+            label,
+            style: TextStyle(color: Colors.white70, fontSize: 20 * scale),
+          ),
+        ),
+      );
+
+  Widget _quick(String value, double scale) => Expanded(
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: 2 * scale),
+          child: GestureDetector(
+            onTap: () =>
+                _adjust(double.tryParse(value.replaceAll(',', '')) ?? 0),
+            child: Container(
+              height: 22 * scale,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: const Color(0xFF101114),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Text(
+                value,
+                style: TextStyle(
+                  fontSize: 11 * scale,
+                  color: const Color(0xFFAAAAB0),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+class _BetsBoard extends StatelessWidget {
+  const _BetsBoard({
+    required this.bets,
+    required this.previousBets,
+    required this.selected,
+    required this.onSelect,
+    required this.multiplier,
+    required this.roundResolved,
+    required this.activePlayers,
+  });
+
+  final List<_BetInfo> bets;
+  final List<_BetInfo> previousBets;
+  final String selected;
+  final ValueChanged<String> onSelect;
+  final double multiplier;
+  final bool roundResolved;
+  final int activePlayers;
+
+  bool _hasExited(_BetInfo bet, bool previous) =>
+      bet.exitAt != null &&
+      (previous || roundResolved || bet.exitAt! <= multiplier);
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = _layoutScale(context);
+    final isPrevious = selected == 'Previous';
+    final sourceRows = isPrevious ? previousBets : bets;
+    final rows = selected == 'Top'
+        ? [...sourceRows]
+        : <_BetInfo>[
+            ...sourceRows.where((bet) => bet.isPlayer),
+            ...sourceRows.where((bet) => !bet.isPlayer),
+          ];
+    if (selected == 'Top') {
+      rows.sort((a, b) => b.win.compareTo(a.win));
+    }
+    final exited = rows.where((bet) => _hasExited(bet, isPrevious)).toList();
+    final wins = exited.fold<double>(0, (sum, bet) => sum + bet.win);
+    final participants = rows.length;
+    final active = isPrevious ? 0 : activePlayers;
+    final progress = participants == 0
+        ? 0.0
+        : (isPrevious
+            ? 1.0
+            : ((participants - active) / participants)
+                .clamp(0.0, 1.0)
+                .toDouble());
+
+    return Container(
+      padding: EdgeInsets.fromLTRB(9 * scale, 5 * scale, 9 * scale, 5 * scale),
+      decoration: BoxDecoration(
+        color: _panel,
+        borderRadius: BorderRadius.circular(17 * scale),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              for (final tab in ['All Bets', 'Previous', 'Top'])
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () => onSelect(tab),
+                    child: Container(
+                      height: 26 * scale,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: selected == tab
+                            ? const Color(0xFF303136)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(20 * scale),
+                      ),
+                      child: Text(
+                        tab,
+                        style: TextStyle(
+                          fontSize: 11 * scale,
+                          color: selected == tab
+                              ? Colors.white
+                              : const Color(0xFF92929A),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          Container(
+            margin: EdgeInsets.only(top: 4 * scale, bottom: 5 * scale),
+            padding:
+                EdgeInsets.fromLTRB(5 * scale, 5 * scale, 5 * scale, 4 * scale),
+            decoration: BoxDecoration(
+              color: const Color(0xFF101114),
+              borderRadius: BorderRadius.circular(16 * scale),
+            ),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _AvatarStack(
+                              players: rows.take(3).toList(), size: 24 * scale),
+                          SizedBox(height: 2 * scale),
+                          Text(
+                            '$active/$participants Bets',
+                            style: TextStyle(
+                              color: Color(0xFFAAAAAF),
+                              fontSize: 10 * scale,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          _formatMoney(wins),
+                          style: TextStyle(
+                            fontSize: 17 * scale,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          'Total win XAF',
+                          style: TextStyle(
+                            color: Color(0xFF87878E),
+                            fontSize: 10 * scale,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                SizedBox(height: 4 * scale),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 4 * scale,
+                    backgroundColor: const Color(0xFF25262A),
+                    color: const Color(0xFF4BAE13),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding:
+                EdgeInsets.fromLTRB(7 * scale, 5 * scale, 7 * scale, 5 * scale),
+            child: Row(
+              children: [
+                Expanded(flex: 5, child: Text('Player', style: _tableHeader)),
+                Expanded(
+                  flex: 3,
+                  child: Text('Bet XAF',
+                      textAlign: TextAlign.right, style: _tableHeader),
+                ),
+                Expanded(
+                  flex: 1,
+                  child: Text('X',
+                      textAlign: TextAlign.right, style: _tableHeader),
+                ),
+                Expanded(
+                  flex: 3,
+                  child: Text('Win XAF',
+                      textAlign: TextAlign.right, style: _tableHeader),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 410 * scale,
+            child: ListView.builder(
+              primary: false,
+              itemCount: rows.length,
+              itemBuilder: (context, index) {
+                final bet = rows[index];
+                return _BetRow(
+                  info: bet,
+                  cashedOut: _hasExited(bet, isPrevious),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String _formatMoney(double amount) {
+  final fixed = amount.toStringAsFixed(2).split('.');
+  final grouped = fixed.first.replaceAllMapped(
+    RegExp(r'\B(?=(\d{3})+(?!\d))'),
+    (match) => ',',
+  );
+  return '$grouped.${fixed.last}';
+}
+
+const TextStyle _tableHeader = TextStyle(
+  color: Color(0xFF797981),
+  fontSize: 10,
+  fontWeight: FontWeight.w400,
+);
+
+class _BetRow extends StatelessWidget {
+  const _BetRow({required this.info, required this.cashedOut});
+
+  final _BetInfo info;
+  final bool cashedOut;
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = _layoutScale(context);
+    return Container(
+      height: 42 * scale,
+      margin: EdgeInsets.only(bottom: 4 * scale),
+      padding: EdgeInsets.symmetric(horizontal: 7 * scale),
+      decoration: BoxDecoration(
+        color: cashedOut ? const Color(0xFF20390F) : const Color(0xFF0D0E10),
+        borderRadius: BorderRadius.circular(22 * scale),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 5,
+            child: Row(
+              children: [
+                _AvatarPicture(
+                  url: info.avatarUrl,
+                  color: info.avatarColor,
+                  size: 30 * scale,
+                  borderColor: const Color(0xFF56677C),
+                ),
+                SizedBox(width: 7 * scale),
+                Text(info.name, style: TextStyle(fontSize: 12 * scale)),
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Text(
+              _formatMoney(info.stake),
+              textAlign: TextAlign.right,
+              style: TextStyle(fontSize: 12 * scale),
+            ),
+          ),
+          Expanded(
+            flex: 1,
+            child: Text(
+              cashedOut ? '${info.exitAt!.toStringAsFixed(2)}x' : '',
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontSize: 12 * scale,
+                color: (info.exitAt ?? 0) < 1.5
+                    ? const Color(0xFF55B9F1)
+                    : const Color(0xFFA349D2),
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: Text(
+              cashedOut ? _formatMoney(info.win) : '',
+              textAlign: TextAlign.right,
+              style: TextStyle(fontSize: 12 * scale),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AvatarStack extends StatelessWidget {
+  const _AvatarStack({required this.players, this.size = 22});
+  final List<_BetInfo> players;
+  final double size;
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: size *
+            (players.isEmpty ? 1 : 1 + (math.min(players.length, 3) - 1) * .58),
+        height: size,
+        child: Stack(
+          children: [
+            for (var i = 0; i < math.min(players.length, 3); i++)
+              Positioned(
+                left: i * size * .58,
+                child: _AvatarPicture(
+                  url: players[i].avatarUrl,
+                  color: players[i].avatarColor,
+                  size: size,
+                  borderColor: const Color(0xFF59BA68),
+                  borderWidth: 1.5,
+                ),
+              ),
+          ],
+        ),
+      );
+}
+
+class _AvatarPicture extends StatelessWidget {
+  const _AvatarPicture({
+    required this.url,
+    required this.color,
+    required this.size,
+    required this.borderColor,
+    this.borderWidth = 1,
+  });
+
+  final String url;
+  final Color color;
+  final double size;
+  final Color borderColor;
+  final double borderWidth;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: size,
+        height: size,
+        padding: EdgeInsets.all(borderWidth),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: borderColor, width: borderWidth),
+          color: const Color(0xFF252733),
+        ),
+        child: ClipOval(
+          child: Image.network(
+            url,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.medium,
+            errorBuilder: (context, error, stackTrace) => _avatarFallback(),
+            loadingBuilder: (context, child, progress) =>
+                progress == null ? child : _avatarFallback(),
+          ),
+        ),
+      );
+
+  Widget _avatarFallback() => ColoredBox(
+        color: color.withValues(alpha: .38),
+        child: Icon(Icons.person, color: color, size: size * .68),
+      );
+}
+
+class _FairPlayFooter extends StatelessWidget {
+  const _FairPlayFooter();
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 4),
+        child: Row(
+          children: const [
+            Icon(Icons.verified_user_outlined,
+                size: 14, color: Color(0xFF77777E)),
+            SizedBox(width: 6),
+            Text(
+              'Provably Fair Game',
+              style: TextStyle(fontSize: 10, color: Color(0xFF77777E)),
+            ),
+            Spacer(),
+            Text(
+              'Powered by ',
+              style: TextStyle(fontSize: 10, color: Color(0xFF62636A)),
+            ),
+            Text(
+              'SPRIBE',
+              style: TextStyle(
+                fontSize: 11,
+                color: Color(0xFF9A9BA0),
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      );
+}
+
+class _BetInfo {
+  _BetInfo({
+    required this.avatarColor,
+    required this.avatarUrl,
+    required this.name,
+    required this.stake,
+    required this.exitAt,
+    this.isPlayer = false,
+  });
+
+  final Color avatarColor;
+  String avatarUrl;
+  final String name;
+  final double stake;
+  double? exitAt;
+  final bool isPlayer;
+
+  double get win => exitAt == null ? 0 : stake * exitAt!;
+}
