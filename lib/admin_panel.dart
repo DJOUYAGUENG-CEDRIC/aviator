@@ -10,10 +10,12 @@ class AdminPanel extends StatefulWidget {
   const AdminPanel({
     super.key,
     required this.onOpenGame,
+    required this.onBackHome,
     required this.onSignOut,
   });
 
   final VoidCallback onOpenGame;
+  final VoidCallback onBackHome;
   final VoidCallback onSignOut;
 
   @override
@@ -256,6 +258,11 @@ class _AdminPanelState extends State<AdminPanel> {
   Widget build(BuildContext context) => Scaffold(
         backgroundColor: _adminBg,
         appBar: AppBar(
+          leading: IconButton(
+            tooltip: 'Retour à l’accueil',
+            onPressed: widget.onBackHome,
+            icon: const Icon(Icons.arrow_back),
+          ),
           backgroundColor: _adminBg,
           title: const Text('Administration'),
           actions: [

@@ -153,8 +153,11 @@ class _AuthGate extends StatefulWidget {
 
 class _AuthGateState extends State<_AuthGate> {
   final SupabaseClient _client = Supabase.instance.client;
+  final ValueNotifier<double> _demoBalance = ValueNotifier<double>(10000);
   bool _checkingSession = true;
-  bool _adminViewingGame = false;
+  bool _showGame = false;
+  bool _showAdmin = false;
+  bool _gameStarted = false;
   String? _role;
   String? _loginMessage;
   Timer? _accountGuardTimer;
@@ -198,6 +201,9 @@ class _AuthGateState extends State<_AuthGate> {
       if (!mounted) return;
       setState(() {
         _role = role;
+        _showGame = false;
+        _showAdmin = false;
+        _gameStarted = false;
         _checkingSession = false;
       });
       _startAccountGuard();
@@ -226,6 +232,10 @@ class _AuthGateState extends State<_AuthGate> {
       if (!mounted) return;
       setState(() {
         _role = role;
+        _demoBalance.value = 10000;
+        _showGame = false;
+        _showAdmin = false;
+        _gameStarted = false;
       });
       _startAccountGuard();
     } on _AccountAccessException catch (error) {
@@ -248,7 +258,10 @@ class _AuthGateState extends State<_AuthGate> {
     if (!mounted) return;
     setState(() {
       _role = null;
-      _adminViewingGame = false;
+      _showGame = false;
+      _showAdmin = false;
+      _gameStarted = false;
+      _demoBalance.value = 10000;
       _loginMessage = null;
       _checkingSession = false;
     });
@@ -272,7 +285,10 @@ class _AuthGateState extends State<_AuthGate> {
       if (!mounted) return;
       setState(() {
         _role = null;
-        _adminViewingGame = false;
+        _showGame = false;
+        _showAdmin = false;
+        _gameStarted = false;
+        _demoBalance.value = 10000;
         _loginMessage =
             'Ce compte est suspendu ou son accès a expiré. Contacte l’administrateur.';
       });
@@ -284,6 +300,7 @@ class _AuthGateState extends State<_AuthGate> {
   @override
   void dispose() {
     _accountGuardTimer?.cancel();
+    _demoBalance.dispose();
     super.dispose();
   }
 
@@ -294,19 +311,57 @@ class _AuthGateState extends State<_AuthGate> {
         body: Center(child: CircularProgressIndicator(color: _red)),
       );
     }
-    if (_role == 'admin' && !_adminViewingGame) {
-      return AdminPanel(
-        onOpenGame: () => setState(() => _adminViewingGame = true),
-        onSignOut: _signOut,
-      );
-    }
     if (_role != null) {
-      return AviatorScreen(
-        isAdmin: _role == 'admin',
-        onSignOut: _signOut,
-        onAdminHome: _role == 'admin'
-            ? () => setState(() => _adminViewingGame = false)
-            : null,
+      final isAdmin = _role == 'admin';
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Offstage(
+            offstage: _showGame || _showAdmin,
+            child: _HomeScreen(
+              balance: _demoBalance,
+              isAdmin: isAdmin,
+              onPlay: () => setState(() {
+                _gameStarted = true;
+                _showGame = true;
+              }),
+              onOpenAdmin: () => setState(() => _showAdmin = true),
+              onSignOut: _signOut,
+            ),
+          ),
+          if (isAdmin && _showAdmin)
+            AdminPanel(
+              onOpenGame: () => setState(() {
+                _gameStarted = true;
+                _showAdmin = false;
+                _showGame = true;
+              }),
+              onBackHome: () => setState(() => _showAdmin = false),
+              onSignOut: _signOut,
+            ),
+          if (_gameStarted)
+            Offstage(
+              offstage: !_showGame,
+              child: TickerMode(
+                enabled: _showGame,
+                child: AviatorScreen(
+                  balance: _demoBalance,
+                  isAdmin: isAdmin,
+                  onSignOut: _signOut,
+                  onHome: () => setState(() {
+                    _showGame = false;
+                    _showAdmin = false;
+                  }),
+                  onAdminHome: isAdmin
+                      ? () => setState(() {
+                            _showGame = false;
+                            _showAdmin = true;
+                          })
+                      : null,
+                ),
+              ),
+            ),
+        ],
       );
     }
     return _LoginScreen(
@@ -562,15 +617,405 @@ class _LoginScreenState extends State<_LoginScreen> {
       );
 }
 
+class _HomeScreen extends StatefulWidget {
+  const _HomeScreen({
+    required this.balance,
+    required this.isAdmin,
+    required this.onPlay,
+    required this.onOpenAdmin,
+    required this.onSignOut,
+  });
+
+  final ValueNotifier<double> balance;
+  final bool isAdmin;
+  final VoidCallback onPlay;
+  final VoidCallback onOpenAdmin;
+  final VoidCallback onSignOut;
+
+  @override
+  State<_HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<_HomeScreen> {
+  final _newBalance = TextEditingController();
+  final _balanceFocus = FocusNode();
+  int _selectedIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncBalanceField();
+    widget.balance.addListener(_syncBalanceField);
+  }
+
+  void _syncBalanceField() {
+    if (_balanceFocus.hasFocus) return;
+    _newBalance.text = widget.balance.value.toStringAsFixed(2);
+  }
+
+  @override
+  void dispose() {
+    widget.balance.removeListener(_syncBalanceField);
+    _newBalance.dispose();
+    _balanceFocus.dispose();
+    super.dispose();
+  }
+
+  void _saveBalance() {
+    final value = double.tryParse(_newBalance.text.trim().replaceAll(',', '.'));
+    if (value == null || !value.isFinite || value < 0) {
+      _showMessage('Saisis un solde valide, égal ou supérieur à 0.');
+      return;
+    }
+    widget.balance.value = value;
+    _balanceFocus.unfocus();
+    _showMessage('Solde de démonstration mis à jour.');
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 2),
+      ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = _layoutScale(context);
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: _page,
+        titleSpacing: 12 * scale,
+        title: Row(
+          children: [
+            SizedBox(
+              width: 42 * scale,
+              height: 34 * scale,
+              child: Image.asset(
+                'assets/avion.png',
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.high,
+              ),
+            ),
+            SizedBox(width: 8 * scale),
+            Text(
+              'Aviator',
+              style: TextStyle(
+                fontFamily: 'serif',
+                fontStyle: FontStyle.italic,
+                fontWeight: FontWeight.w900,
+                color: _red,
+                fontSize: 22 * scale,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Se déconnecter',
+            onPressed: widget.onSignOut,
+            icon: const Icon(Icons.logout),
+          ),
+        ],
+      ),
+      body: IndexedStack(
+        index: _selectedIndex,
+        children: [_buildHome(scale), _buildWallet(scale)],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _selectedIndex,
+        backgroundColor: _panel,
+        indicatorColor: _green.withValues(alpha: .22),
+        onDestinationSelected: (index) {
+          if (widget.isAdmin && index == 2) {
+            widget.onOpenAdmin();
+            return;
+          }
+          setState(() => _selectedIndex = index);
+        },
+        destinations: [
+          const NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home),
+            label: 'Accueil',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.account_balance_wallet_outlined),
+            selectedIcon: Icon(Icons.account_balance_wallet),
+            label: 'Solde',
+          ),
+          if (widget.isAdmin)
+            const NavigationDestination(
+              icon: Icon(Icons.admin_panel_settings_outlined),
+              selectedIcon: Icon(Icons.admin_panel_settings),
+              label: 'Admin',
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHome(double scale) => ListView(
+        padding:
+            EdgeInsets.fromLTRB(16 * scale, 12 * scale, 16 * scale, 24 * scale),
+        children: [
+          Container(
+            padding: EdgeInsets.all(18 * scale),
+            decoration: BoxDecoration(
+              color: _panel,
+              borderRadius: BorderRadius.circular(20 * scale),
+              border: Border.all(color: const Color(0xFF2A2B30)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.isAdmin ? 'Espace administrateur' : 'Bienvenue',
+                  style: TextStyle(
+                    color: const Color(0xFFAAAAAF),
+                    fontSize: 13 * scale,
+                  ),
+                ),
+                SizedBox(height: 5 * scale),
+                Text(
+                  'Prêt pour une nouvelle manche ?',
+                  style: TextStyle(
+                    fontSize: 20 * scale,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                SizedBox(height: 17 * scale),
+                _balanceCard(scale),
+                SizedBox(height: 15 * scale),
+                SizedBox(
+                  width: double.infinity,
+                  height: 54 * scale,
+                  child: FilledButton.icon(
+                    onPressed: widget.onPlay,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _green,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(13 * scale),
+                      ),
+                    ),
+                    icon: const Icon(Icons.flight_takeoff),
+                    label: Text(
+                      'Jouer',
+                      style: TextStyle(
+                        fontSize: 18 * scale,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (widget.isAdmin) ...[
+            SizedBox(height: 14 * scale),
+            _homeActionCard(
+              scale: scale,
+              icon: Icons.admin_panel_settings_outlined,
+              title: 'Administration',
+              subtitle: 'Comptes, blocage et durée d’accès',
+              onTap: widget.onOpenAdmin,
+            ),
+          ],
+        ],
+      );
+
+  Widget _buildWallet(double scale) => ListView(
+        padding:
+            EdgeInsets.fromLTRB(16 * scale, 14 * scale, 16 * scale, 24 * scale),
+        children: [
+          Text(
+            'Mon solde',
+            style: TextStyle(
+              fontSize: 22 * scale,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          SizedBox(height: 5 * scale),
+          Text(
+            'Solde local de démonstration en XAF.',
+            style: TextStyle(
+              color: const Color(0xFFAAAAAF),
+              fontSize: 13 * scale,
+            ),
+          ),
+          SizedBox(height: 16 * scale),
+          _balanceCard(scale),
+          SizedBox(height: 14 * scale),
+          Container(
+            padding: EdgeInsets.all(16 * scale),
+            decoration: BoxDecoration(
+              color: _panel,
+              borderRadius: BorderRadius.circular(18 * scale),
+              border: Border.all(color: const Color(0xFF2A2B30)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: _newBalance,
+                  focusNode: _balanceFocus,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: 'Nouveau solde XAF',
+                    filled: true,
+                    fillColor: const Color(0xFF101114),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12 * scale),
+                    ),
+                  ),
+                ),
+                SizedBox(height: 12 * scale),
+                SizedBox(
+                  height: 48 * scale,
+                  child: FilledButton.icon(
+                    onPressed: _saveBalance,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _green,
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.save_outlined),
+                    label: const Text('Enregistrer le solde'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(height: 14 * scale),
+          SizedBox(
+            height: 48 * scale,
+            child: OutlinedButton.icon(
+              onPressed: widget.onPlay,
+              icon: const Icon(Icons.flight_takeoff),
+              label: const Text('Jouer'),
+            ),
+          ),
+        ],
+      );
+
+  Widget _balanceCard(double scale) => ValueListenableBuilder<double>(
+        valueListenable: widget.balance,
+        builder: (context, balance, _) => Container(
+          padding: EdgeInsets.all(15 * scale),
+          decoration: BoxDecoration(
+            color: const Color(0xFF101114),
+            borderRadius: BorderRadius.circular(15 * scale),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 42 * scale,
+                height: 42 * scale,
+                decoration: BoxDecoration(
+                  color: _green.withValues(alpha: .15),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.account_balance_wallet_outlined,
+                  color: const Color(0xFF8BE777),
+                  size: 22 * scale,
+                ),
+              ),
+              SizedBox(width: 11 * scale),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Solde disponible',
+                      style: TextStyle(
+                        color: const Color(0xFFAAAAAF),
+                        fontSize: 12 * scale,
+                      ),
+                    ),
+                    SizedBox(height: 3 * scale),
+                    Text(
+                      '${_formatMoney(balance)} XAF',
+                      style: TextStyle(
+                        fontSize: 20 * scale,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_selectedIndex == 0)
+                IconButton(
+                  tooltip: 'Modifier le solde',
+                  onPressed: () => setState(() => _selectedIndex = 1),
+                  icon: const Icon(Icons.edit_outlined),
+                ),
+            ],
+          ),
+        ),
+      );
+
+  Widget _homeActionCard({
+    required double scale,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) =>
+      Material(
+        color: _panel,
+        borderRadius: BorderRadius.circular(16 * scale),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(16 * scale),
+          child: Padding(
+            padding: EdgeInsets.all(15 * scale),
+            child: Row(
+              children: [
+                Icon(icon, color: const Color(0xFFAAAAAF), size: 25 * scale),
+                SizedBox(width: 12 * scale),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title,
+                          style: TextStyle(
+                              fontSize: 15 * scale,
+                              fontWeight: FontWeight.w700)),
+                      SizedBox(height: 3 * scale),
+                      Text(subtitle,
+                          style: TextStyle(
+                              fontSize: 12 * scale,
+                              color: const Color(0xFFAAAAAF))),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right,
+                    color: const Color(0xFF77777E), size: 22 * scale),
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
 class AviatorScreen extends StatefulWidget {
   const AviatorScreen({
     super.key,
+    required this.balance,
     required this.onSignOut,
+    required this.onHome,
     this.isAdmin = false,
     this.onAdminHome,
   });
 
+  final ValueNotifier<double> balance;
   final VoidCallback onSignOut;
+  final VoidCallback onHome;
   final bool isAdmin;
   final VoidCallback? onAdminHome;
 
@@ -599,15 +1044,18 @@ class _AviatorScreenState extends State<AviatorScreen>
   List<_BetInfo> _bets = [];
   List<_BetInfo> _previousBets = [];
   bool _roundResolved = false;
-  double _balance = 10000;
   int _roundInitialPlayerCount = 1;
+  bool _cashoutGraceStarted = false;
   _CashoutNotice? _cashoutNotice;
   Timer? _cashoutNoticeTimer;
+  Timer? _roundEndTimer;
+
+  double get _balance => widget.balance.value;
 
   @override
   void initState() {
     super.initState();
-    _crashAt = _makeCrashAt();
+    _crashAt = _makeCrashAt(hasPlayerBet: false);
     _bets = _makeFakeBets();
     _roundInitialPlayerCount = _bets.length;
     _flight = AnimationController(
@@ -661,64 +1109,99 @@ class _AviatorScreenState extends State<AviatorScreen>
   }
 
   Future<void> _playRounds() async {
-    while (_alive) {
-      await _countdown.forward(from: 0);
-      if (!_alive) return;
-      setState(() {
-        _roundInitialPlayerCount = _bets.length;
-        _roundResolved = false;
-        for (var i = 0; i < _betPanels.length; i++) {
-          final panel = _betPanels[i];
-          if (panel.status == _PlayerBetStatus.pending) {
-            panel.status = _PlayerBetStatus.active;
-          } else if (panel.status == _PlayerBetStatus.none && panel.autoBet) {
-            _addPanelBet(i, activeImmediately: true);
+    try {
+      while (_alive) {
+        await _countdown.forward(from: 0);
+        if (!_alive) return;
+        setState(() {
+          final playerTickets = _betPanels
+              .where((panel) => panel.status == _PlayerBetStatus.pending)
+              .map((panel) => panel.ticket)
+              .whereType<_BetInfo>()
+              .toList();
+          final hasPlayerBet =
+              playerTickets.isNotEmpty || _willPlaceAutomaticBet();
+          _crashAt = _makeCrashAt(hasPlayerBet: hasPlayerBet);
+          _flight.duration = _flightDuration(_crashAt);
+          _roundEndTimer?.cancel();
+          _roundEndTimer = null;
+          _cashoutGraceStarted = false;
+          _bets = _makeFakeBets()..addAll(playerTickets);
+          _roundResolved = false;
+          for (var i = 0; i < _betPanels.length; i++) {
+            final panel = _betPanels[i];
+            if (panel.status == _PlayerBetStatus.pending) {
+              panel.status = _PlayerBetStatus.active;
+            } else if (panel.status == _PlayerBetStatus.none && panel.autoBet) {
+              _addPanelBet(i, activeImmediately: true);
+            }
           }
-        }
-        _flying = true;
-        _crashed = false;
-      });
-      await _flight.forward(from: 0);
-      if (!_alive) return;
-      _crashExit.reset();
-      setState(() {
-        _flying = false;
-        _crashed = true;
-        _roundResolved = true;
-        _previousBets = List<_BetInfo>.of(_bets);
-        for (final panel in _betPanels) {
-          if (panel.status == _PlayerBetStatus.active) {
-            panel.status = _PlayerBetStatus.lost;
+          _roundInitialPlayerCount = _bets.length;
+          _flying = true;
+          _crashed = false;
+        });
+        await _flight.forward(from: 0);
+        if (!_alive) return;
+        _roundEndTimer?.cancel();
+        _roundEndTimer = null;
+        _crashExit.reset();
+        setState(() {
+          _flying = false;
+          _crashed = true;
+          _roundResolved = true;
+          for (final bet in _bets) {
+            if (!bet.isPlayer && bet.exitAt != null && bet.exitAt! > _crashAt) {
+              bet.exitAt = null;
+            }
           }
-        }
-        _history.insert(0, _crashAt);
-        if (_history.length > 10) _history.removeLast();
-      });
-      await _crashExit.forward();
-      if (!_alive) return;
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      if (!_alive) return;
-      setState(() {
-        _crashed = false;
-        _crashAt = _makeCrashAt();
-        _flight.duration = _flightDuration(_crashAt);
-        _bets = _makeFakeBets();
-        _roundInitialPlayerCount = _bets.length;
-        _roundResolved = false;
-        for (final panel in _betPanels) {
-          panel.ticket = null;
-          panel.status = _PlayerBetStatus.none;
-        }
-      });
+          _previousBets = List<_BetInfo>.of(_bets);
+          for (final panel in _betPanels) {
+            if (panel.status == _PlayerBetStatus.active) {
+              panel.status = _PlayerBetStatus.lost;
+            }
+          }
+          _history.insert(0, _crashAt);
+          if (_history.length > 10) _history.removeLast();
+        });
+        await _crashExit.forward();
+        if (!_alive) return;
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        if (!_alive) return;
+        setState(() {
+          _crashed = false;
+          _crashAt = _makeCrashAt(hasPlayerBet: false);
+          _flight.duration = _flightDuration(_crashAt);
+          _bets = _makeFakeBets();
+          _roundInitialPlayerCount = _bets.length;
+          _roundResolved = false;
+          _cashoutGraceStarted = false;
+          for (final panel in _betPanels) {
+            panel.ticket = null;
+            panel.status = _PlayerBetStatus.none;
+          }
+        });
+      }
+    } on TickerCanceled {
+      return;
     }
   }
 
-  double _makeCrashAt() {
-    // A 1% edge-shaped random distribution keeps low crashes common and
-    // allows occasional high multipliers, as in the supplied round samples.
-    final raw = .99 / (1 - _random.nextDouble());
-    final bounded = raw.clamp(1.0, 80.91).toDouble();
-    return (bounded * 100).floorToDouble() / 100;
+  double _makeCrashAt({required bool hasPlayerBet}) {
+    if (hasPlayerBet) return 100;
+    return 1 + _random.nextInt(101) / 100;
+  }
+
+  bool _willPlaceAutomaticBet() {
+    var availableBalance = _balance;
+    var willBet = false;
+    for (final panel in _betPanels) {
+      if (panel.status != _PlayerBetStatus.none || !panel.autoBet) continue;
+      final stake = panel.stake;
+      if (!stake.isFinite || stake <= 0 || stake > availableBalance) continue;
+      availableBalance -= stake;
+      willBet = true;
+    }
+    return willBet;
   }
 
   Duration _flightDuration(double crashAt) {
@@ -865,7 +1348,7 @@ class _AviatorScreenState extends State<AviatorScreen>
     panel.ticket = bet;
     panel.status =
         activeImmediately ? _PlayerBetStatus.active : _PlayerBetStatus.pending;
-    _balance -= stake;
+    widget.balance.value -= stake;
     _bets.add(bet);
     return true;
   }
@@ -906,7 +1389,7 @@ class _AviatorScreenState extends State<AviatorScreen>
     }
     setState(() {
       _bets.remove(bet);
-      _balance += bet.stake;
+      widget.balance.value += bet.stake;
       panel.ticket = null;
       panel.status = _PlayerBetStatus.none;
     });
@@ -924,7 +1407,7 @@ class _AviatorScreenState extends State<AviatorScreen>
     if (panel.status != _PlayerBetStatus.active || bet == null) return false;
     bet.exitAt = cashoutAt;
     panel.status = _PlayerBetStatus.cashedOut;
-    _balance += bet.stake * cashoutAt;
+    widget.balance.value += bet.stake * cashoutAt;
     _cashoutNoticeTimer?.cancel();
     _cashoutNotice = _CashoutNotice(
       multiplier: cashoutAt,
@@ -934,6 +1417,14 @@ class _AviatorScreenState extends State<AviatorScreen>
       if (!mounted) return;
       setState(() => _cashoutNotice = null);
     });
+    if (!_cashoutGraceStarted) {
+      _cashoutGraceStarted = true;
+      _roundEndTimer = Timer(const Duration(seconds: 4), () {
+        if (!_alive || !_flying) return;
+        _crashAt = _multiplier;
+        _flight.stop(canceled: false);
+      });
+    }
     return true;
   }
 
@@ -951,7 +1442,7 @@ class _AviatorScreenState extends State<AviatorScreen>
       if (panel.autoCashout &&
           panel.status == _PlayerBetStatus.active &&
           target > 1 &&
-          target < _crashAt &&
+          target <= _crashAt &&
           _multiplier >= target) {
         changed = _settlePanelBet(i, target) || changed;
       }
@@ -975,6 +1466,7 @@ class _AviatorScreenState extends State<AviatorScreen>
   @override
   void dispose() {
     _alive = false;
+    _roundEndTimer?.cancel();
     _flight.dispose();
     _countdown.dispose();
     _propeller.dispose();
@@ -994,8 +1486,9 @@ class _AviatorScreenState extends State<AviatorScreen>
               children: [
                 _TopControls(
                   balance: _balance,
+                  onBackHome: widget.onHome,
                   onAddDemoCredits: () {
-                    setState(() => _balance += 10000);
+                    setState(() => widget.balance.value += 10000);
                     _showBetMessage('10 000 XAF de démonstration ajoutés.');
                   },
                 ),
@@ -1111,9 +1604,14 @@ class _AviatorScreenState extends State<AviatorScreen>
 }
 
 class _TopControls extends StatelessWidget {
-  const _TopControls({required this.balance, required this.onAddDemoCredits});
+  const _TopControls({
+    required this.balance,
+    required this.onBackHome,
+    required this.onAddDemoCredits,
+  });
 
   final double balance;
+  final VoidCallback onBackHome;
   final VoidCallback onAddDemoCredits;
 
   @override
@@ -1125,7 +1623,16 @@ class _TopControls extends StatelessWidget {
         padding: EdgeInsets.symmetric(horizontal: 17 * scale),
         child: Row(
           children: [
-            Icon(Icons.arrow_back, size: 25 * scale),
+            IconButton(
+              tooltip: 'Retour à l’accueil',
+              onPressed: onBackHome,
+              icon: Icon(Icons.arrow_back, size: 25 * scale),
+              padding: EdgeInsets.zero,
+              constraints: BoxConstraints.tightFor(
+                width: 35 * scale,
+                height: 42 * scale,
+              ),
+            ),
             const Spacer(),
             Container(
               padding: EdgeInsets.fromLTRB(
