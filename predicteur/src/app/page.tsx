@@ -25,7 +25,7 @@ function localDateTimeValue(date: Date) {
 }
 
 function defaultStart() {
-  const date = new Date(Date.now() + 5 * 60_000);
+  const date = new Date(Date.now() + 60_000);
   date.setSeconds(0, 0);
   const remainder = date.getMinutes() % 5;
   if (remainder) date.setMinutes(date.getMinutes() + 5 - remainder);
@@ -88,11 +88,10 @@ export default function PredictorPage() {
           const storedIndex = Number.isInteger(parsed.activeIndex) ? Number(parsed.activeIndex) : -1;
           const scheduleIndex = quotes.reduce((index, quote, quoteIndex) => quote.at <= initialNow ? quoteIndex : index, -1);
           const activeIndex = Math.max(0, Math.min(quotes.length - 1, storedIndex >= 0 ? storedIndex : scheduleIndex));
-          const storedNext = Number.isFinite(parsed.nextAdvanceAt) ? Number(parsed.nextAdvanceAt) : null;
           const restoredAutoMode = typeof parsed.autoMode === "boolean" ? parsed.autoMode : true;
           const restoredNext = !restoredAutoMode || activeIndex >= quotes.length - 1
             ? null
-            : storedNext ?? quotes[activeIndex + 1]?.at ?? null;
+            : Math.max(initialNow + Number(parsed.cadenceMinutes) * 60_000, Number(parsed.startAt));
           const restored: SavedProgram = {
             mode: parsed.mode,
             startAt: Number(parsed.startAt),
@@ -114,6 +113,7 @@ export default function PredictorPage() {
           setCadenceMinutes(String(restored.cadenceMinutes));
           setQuotesText(restored.quotes.map((quote) => quote.multiplier.toFixed(2).replace(".", ",")).join("; "));
           setAutoMode(restored.autoMode);
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(restored));
         } else {
           window.localStorage.removeItem(STORAGE_KEY);
         }
@@ -137,11 +137,10 @@ export default function PredictorPage() {
       if (currentTime < nextAdvanceAt) return;
 
       const intervalMs = savedProgram.cadenceMinutes * 60_000;
-      const steps = Math.floor((currentTime - nextAdvanceAt) / intervalMs) + 1;
-      const nextIndex = Math.min(savedProgram.quotes.length - 1, currentIndex + steps);
+      const nextIndex = Math.min(savedProgram.quotes.length - 1, currentIndex + 1);
       const nextTime = nextIndex >= savedProgram.quotes.length - 1
         ? null
-        : nextAdvanceAt + steps * intervalMs;
+        : currentTime + intervalMs;
       const updated: SavedProgram = { ...savedProgram, activeIndex: nextIndex, nextAdvanceAt: nextTime };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
       setSavedProgram(updated);
@@ -172,9 +171,7 @@ export default function PredictorPage() {
 
     const scheduledNext = savedProgram.quotes[currentIndex + 1]?.at ?? null;
     const upcomingTime = enabled && scheduledNext !== null
-      ? scheduledNext > Date.now()
-        ? scheduledNext
-        : Date.now() + savedProgram.cadenceMinutes * 60_000
+      ? Math.max(Date.now() + savedProgram.cadenceMinutes * 60_000, savedProgram.startAt)
       : null;
     const updated: SavedProgram = { ...savedProgram, autoMode: enabled, nextAdvanceAt: upcomingTime };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
@@ -223,8 +220,10 @@ export default function PredictorPage() {
       return reportError(`La période permet ${count} cotes à cet intervalle.`);
     }
 
-    const activeIndex = Math.max(0, slots.reduce((index, quote, quoteIndex) => quote.at <= currentTime ? quoteIndex : index, -1));
-    const upcomingTime = slots[activeIndex + 1]?.at ?? null;
+    const activeIndex = 0;
+    const upcomingTime = autoMode && slots.length > 1
+      ? Math.max(currentTime + cadence * 60_000, start)
+      : null;
     const program: SavedProgram = {
       mode,
       startAt: start,
@@ -256,7 +255,7 @@ export default function PredictorPage() {
     const currentTime = Date.now();
     const nextIndex = currentIndex + 1;
     const upcomingTime = autoMode && nextIndex < savedProgram.quotes.length - 1
-      ? currentTime + savedProgram.cadenceMinutes * 60_000
+      ? Math.max(currentTime + savedProgram.cadenceMinutes * 60_000, savedProgram.startAt)
       : null;
     const updated: SavedProgram = { ...savedProgram, activeIndex: nextIndex, nextAdvanceAt: upcomingTime };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
