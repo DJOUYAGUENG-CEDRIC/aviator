@@ -120,16 +120,20 @@ function FlightBoard({ round, mode, phase, frame }: {
     && round?.next_round_number !== undefined
     && round?.next_round_multiplier !== null
     && round?.next_round_multiplier !== undefined;
-  const shownRound = mode === "one-ahead"
+  const isSynchronizedPreview = mode === "synchronized"
+    && round?.status === "crashed"
+    && previewAvailable;
+  const isPrediction = mode === "one-ahead" || isSynchronizedPreview;
+  const shownRound = isPrediction
     ? previewAvailable ? round?.next_round_number : null
     : round?.round_number ?? null;
-  const isAheadResult = mode === "one-ahead" && phase === "revealed" && previewAvailable;
+  const isPredictionResult = isPrediction && phase === "revealed" && previewAvailable;
   const serverCrashed = mode === "synchronized" && round?.status === "crashed";
-  const shownMultiplier = mode === "one-ahead"
-    ? previewAvailable ? isAheadResult ? round?.next_round_multiplier ?? null : frame.multiplier : null
+  const shownMultiplier = isPrediction
+    ? previewAvailable ? isPredictionResult ? round?.next_round_multiplier ?? null : frame.multiplier : null
     : serverCrashed ? round?.crash_multiplier ?? null : frame.multiplier;
-  const label = mode === "one-ahead"
-    ? isAheadResult ? "COTE PRÉDITE" : phase === "flying" || phase === "exiting" ? "PRÉVISION EN COURS" : "PROCHAINE PRÉVISION"
+  const label = isPrediction
+    ? isPredictionResult ? "COTE PRÉDITE" : phase === "flying" || phase === "exiting" ? "PRÉVISION EN COURS" : "PROCHAINE PRÉVISION"
     : serverCrashed ? "RÉSULTAT SERVEUR" : round?.status === "flying" ? "MANCHE SERVEUR EN COURS" : "EN ATTENTE DU SERVEUR";
 
   return (
@@ -168,13 +172,13 @@ function FlightBoard({ round, mode, phase, frame }: {
         <strong className={phase === "revealed" ? "revealed-quote" : ""}>
           {shownMultiplier === null || shownMultiplier === undefined ? "—,—x" : moneyQuote(shownMultiplier)}
         </strong>
-        {isAheadResult && shownMultiplier !== null && shownMultiplier !== undefined
+        {isPredictionResult && shownMultiplier !== null && shownMultiplier !== undefined
           ? <span className="predicted-caption">Cote prédite : {moneyQuote(shownMultiplier)}</span>
           : null}
       </div>
       <div className="board-footer">
         <span className={`flight-status-dot ${phase}`} />
-        <span>{mode === "one-ahead" ? "APERÇU DU SERVEUR · UNE MANCHE EN AVANCE" : "AFFICHAGE SYNCHRONISÉ AVEC LE SERVEUR"}</span>
+        <span>{isPrediction ? mode === "synchronized" ? "PRÉVISION CALÉE SUR LE PROCHAIN DÉPART" : "APERÇU DU SERVEUR · UNE MANCHE EN AVANCE" : "AFFICHAGE SYNCHRONISÉ AVEC LE SERVEUR"}</span>
       </div>
     </div>
   );
@@ -383,25 +387,54 @@ export default function ServerPredictor() {
       };
       frameId = window.requestAnimationFrame(tick);
       animationFrame.current = frameId;
-    } else {
-      const finalMultiplier = round.crash_multiplier ?? 1;
-      setFrame({ multiplier: finalMultiplier, exitProgress: 0 });
-      setPhase("exiting");
-      const exitStarted = performance.now();
-      const exit = (timestamp: number) => {
+    } else if (round.next_round_number !== null && round.next_round_multiplier !== null) {
+      const targetMultiplier = round.next_round_multiplier;
+      const launchAt = round.finished_at
+        ? new Date(round.finished_at).getTime() + 5000
+        : Date.now() + 5000;
+      const remainingMs = Math.max(250, launchAt - Date.now() - 100);
+      const naturalDuration = Math.max(900, Math.log(Math.max(1.01, targetMultiplier)) / FLIGHT_RATE * 1000);
+      const exitDuration = Math.min(EXIT_MS, Math.max(120, remainingMs * .14));
+      // Reserve time for the exit and finish the forecast before the server's
+      // five-second pause ends. Late visitors get a proportionally faster flight.
+      const flightDuration = Math.max(120, Math.min(naturalDuration, remainingMs - exitDuration));
+      setFrame({ multiplier: 1, exitProgress: 0 });
+      setPhase("flying");
+      const started = performance.now();
+      const fly = (timestamp: number) => {
         if (cancelled) return;
-        const exitProgress = Math.min(1, (timestamp - exitStarted) / EXIT_MS);
-        setFrame({ multiplier: finalMultiplier, exitProgress });
-        if (exitProgress < 1) {
-          frameId = window.requestAnimationFrame(exit);
+        const t = Math.min(1, Math.max(0, timestamp - started) / flightDuration);
+        const multiplier = Math.min(targetMultiplier, Math.exp(Math.log(Math.max(1.01, targetMultiplier)) * t));
+        setFrame({ multiplier: Math.max(1, multiplier), exitProgress: 0 });
+        if (t < 1) {
+          frameId = window.requestAnimationFrame(fly);
           animationFrame.current = frameId;
-        } else {
-          animationFrame.current = null;
-          setPhase("revealed");
+          return;
         }
+
+        setFrame({ multiplier: targetMultiplier, exitProgress: 0 });
+        setPhase("exiting");
+        const exitStarted = performance.now();
+        const exit = (exitTimestamp: number) => {
+          if (cancelled) return;
+          const exitProgress = Math.min(1, (exitTimestamp - exitStarted) / exitDuration);
+          setFrame({ multiplier: targetMultiplier, exitProgress });
+          if (exitProgress < 1) {
+            frameId = window.requestAnimationFrame(exit);
+            animationFrame.current = frameId;
+          } else {
+            animationFrame.current = null;
+            setPhase("revealed");
+          }
+        };
+        frameId = window.requestAnimationFrame(exit);
+        animationFrame.current = frameId;
       };
-      frameId = window.requestAnimationFrame(exit);
+      frameId = window.requestAnimationFrame(fly);
       animationFrame.current = frameId;
+    } else {
+      setFrame({ multiplier: round.crash_multiplier ?? 1, exitProgress: 1 });
+      setPhase("revealed");
     }
 
     return () => {
@@ -409,7 +442,7 @@ export default function ServerPredictor() {
       window.cancelAnimationFrame(frameId);
       if (animationFrame.current === frameId) animationFrame.current = null;
     };
-  }, [displayMode, round?.round_id, round?.status, round?.started_at, round?.crash_multiplier]);
+  }, [displayMode, round?.round_id, round?.status, round?.started_at, round?.finished_at, round?.crash_multiplier, round?.next_round_number, round?.next_round_multiplier]);
 
   const serverStatus = connection === "connecting" ? "Connexion au serveur…"
     : connection === "error" ? connectionError || "Serveur indisponible"
@@ -418,7 +451,9 @@ export default function ServerPredictor() {
           : round ? `Manche serveur #${round.round_number} en préparation` : "En attente de la première manche";
   const modeSummary = displayMode === "one-ahead"
     ? "Aperçu exact d'une manche avant son lancement"
-    : "Cote et résultat affichés au rythme de la manche serveur";
+    : round?.status === "crashed"
+      ? "Prévision rapide de la prochaine cote pendant la pause serveur"
+      : "Manche affichée en direct; prochaine prévision pendant la pause";
 
   return (
     <main className="aviator-screen">
@@ -461,7 +496,7 @@ export default function ServerPredictor() {
             <section className="display-mode-section" aria-label="Mode d'affichage du prédicteur">
               <p className="display-mode-title">MODE D'AFFICHAGE</p>
               <button type="button" className={`display-mode-option ${displayMode === "synchronized" ? "selected" : ""}`} aria-pressed={displayMode === "synchronized"} onClick={() => setDisplayMode("synchronized")}>
-                <span><strong>Synchronisé au serveur</strong><small>La cote évolue pendant la manche réelle, puis son résultat apparaît.</small></span>
+                <span><strong>Synchronisé au serveur</strong><small>L'avion prévoit rapidement la prochaine cote pendant la pause, avant son départ.</small></span>
                 <i />
               </button>
               <button type="button" className={`display-mode-option ${displayMode === "one-ahead" ? "selected" : ""}`} aria-pressed={displayMode === "one-ahead"} onClick={() => setDisplayMode("one-ahead")}>
