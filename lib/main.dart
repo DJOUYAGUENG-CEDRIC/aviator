@@ -1033,10 +1033,11 @@ class _AviatorScreenState extends State<AviatorScreen>
   bool _flying = false;
   bool _crashed = false;
   bool _alive = true;
-  late double _crashAt;
+  double _crashAt = 100;
   String _betsTab = 'All Bets';
-  final List<double> _history = [3.66, 2.64, 1.03, 4.93, 2.70, 2.23, 1.36];
+  final List<double> _history = [];
   final math.Random _random = math.Random();
+  final Set<int> _cashoutsInFlight = <int>{};
   final List<_BetPanelModel> _betPanels = [
     _BetPanelModel(),
     _BetPanelModel(),
@@ -1045,22 +1046,28 @@ class _AviatorScreenState extends State<AviatorScreen>
   List<_BetInfo> _previousBets = [];
   bool _roundResolved = false;
   int _roundInitialPlayerCount = 1;
-  bool _cashoutGraceStarted = false;
   _CashoutNotice? _cashoutNotice;
   Timer? _cashoutNoticeTimer;
-  Timer? _roundEndTimer;
+  Timer? _roundTickTimer;
+  RealtimeChannel? _roundChannel;
+  int? _sharedRoundId;
+  String _sharedStatus = 'connecting';
+  DateTime? _scheduledStartAt;
+  DateTime? _roundStartedAt;
+  Duration _serverClockOffset = Duration.zero;
+  String? _roundSyncError;
+  bool _roundSyncReady = false;
+  bool _roundSyncing = false;
+  bool _sharedHistoryLoaded = false;
 
   double get _balance => widget.balance.value;
 
   @override
   void initState() {
     super.initState();
-    _crashAt = _makeCrashAt(hasPlayerBet: false);
-    _bets = _makeFakeBets();
-    _roundInitialPlayerCount = _bets.length;
     _flight = AnimationController(
       vsync: this,
-      duration: _flightDuration(_crashAt),
+      duration: _flightDuration(100),
     );
     _countdown = AnimationController(
       vsync: this,
@@ -1105,103 +1112,225 @@ class _AviatorScreenState extends State<AviatorScreen>
       ),
     ]).animate(_propeller);
     _flight.addListener(_applyAutomaticCashouts);
-    _playRounds();
+    _connectSharedRounds();
   }
 
-  Future<void> _playRounds() async {
+  Future<void> _connectSharedRounds() async {
     try {
-      while (_alive) {
-        await _countdown.forward(from: 0);
-        if (!_alive) return;
-        setState(() {
-          final playerTickets = _betPanels
-              .where((panel) => panel.status == _PlayerBetStatus.pending)
-              .map((panel) => panel.ticket)
-              .whereType<_BetInfo>()
-              .toList();
-          final hasPlayerBet =
-              playerTickets.isNotEmpty || _willPlaceAutomaticBet();
-          _crashAt = _makeCrashAt(hasPlayerBet: hasPlayerBet);
-          _flight.duration = _flightDuration(_crashAt);
-          _roundEndTimer?.cancel();
-          _roundEndTimer = null;
-          _cashoutGraceStarted = false;
-          _bets = _makeFakeBets()..addAll(playerTickets);
-          _roundResolved = false;
-          for (var i = 0; i < _betPanels.length; i++) {
-            final panel = _betPanels[i];
-            if (panel.status == _PlayerBetStatus.pending) {
-              panel.status = _PlayerBetStatus.active;
-            } else if (panel.status == _PlayerBetStatus.none && panel.autoBet) {
-              _addPanelBet(i, activeImmediately: true);
-            }
-          }
-          _roundInitialPlayerCount = _bets.length;
-          _flying = true;
-          _crashed = false;
-        });
-        await _flight.forward(from: 0);
-        if (!_alive) return;
-        _roundEndTimer?.cancel();
-        _roundEndTimer = null;
-        _crashExit.reset();
-        setState(() {
-          _flying = false;
-          _crashed = true;
-          _roundResolved = true;
-          for (final bet in _bets) {
-            if (!bet.isPlayer && bet.exitAt != null && bet.exitAt! > _crashAt) {
-              bet.exitAt = null;
-            }
-          }
-          _previousBets = List<_BetInfo>.of(_bets);
-          for (final panel in _betPanels) {
-            if (panel.status == _PlayerBetStatus.active) {
-              panel.status = _PlayerBetStatus.lost;
-            }
-          }
-          _history.insert(0, _crashAt);
-          if (_history.length > 10) _history.removeLast();
-        });
-        await _crashExit.forward();
-        if (!_alive) return;
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        if (!_alive) return;
-        setState(() {
-          _crashed = false;
-          _crashAt = _makeCrashAt(hasPlayerBet: false);
-          _flight.duration = _flightDuration(_crashAt);
-          _bets = _makeFakeBets();
-          _roundInitialPlayerCount = _bets.length;
-          _roundResolved = false;
-          _cashoutGraceStarted = false;
-          for (final panel in _betPanels) {
-            panel.ticket = null;
-            panel.status = _PlayerBetStatus.none;
-          }
-        });
+      final client = Supabase.instance.client;
+      _roundChannel = client
+          .channel('aviator-shared-round-states')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'game_round_states',
+            callback: (_) => unawaited(_refreshSharedRound()),
+          )
+          .subscribe();
+
+      await _refreshSharedRound();
+      if (!_alive) return;
+      _roundTickTimer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => unawaited(_refreshSharedRound()),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _roundSyncError = _sharedRoundErrorText(error);
+        _roundSyncReady = false;
+      });
+    }
+  }
+
+  String _sharedRoundErrorText(Object error) {
+    final text = error.toString();
+    if (text.contains('advance_shared_game_round') ||
+        text.contains('game_round_states')) {
+      return 'Manches partagées indisponibles. Exécute la migration Supabase 20261208000100_shared_round_engine.sql.';
+    }
+    return 'Connexion aux manches du serveur impossible. Vérifie Internet et ta connexion.';
+  }
+
+  Future<void> _refreshSharedRound() async {
+    if (!_alive || _roundSyncing) return;
+    _roundSyncing = true;
+    try {
+      final result =
+          await Supabase.instance.client.rpc('advance_shared_game_round');
+      if (!_alive || !mounted) return;
+      if (result is! Map) {
+        throw const FormatException('Réponse de manche serveur invalide.');
       }
-    } on TickerCanceled {
+      final round = Map<String, dynamic>.from(result);
+      final serverNow = DateTime.tryParse('${round['server_now'] ?? ''}');
+      if (serverNow != null) {
+        _serverClockOffset =
+            serverNow.toUtc().difference(DateTime.now().toUtc());
+      }
+      setState(() {
+        _roundSyncError = null;
+        _roundSyncReady = true;
+        _applySharedRound(round);
+      });
+      if (!_sharedHistoryLoaded) await _loadSharedHistory();
+    } catch (error) {
+      if (!_alive || !mounted) return;
+      setState(() {
+        _roundSyncError = _sharedRoundErrorText(error);
+        _roundSyncReady = false;
+      });
+    } finally {
+      _roundSyncing = false;
+    }
+  }
+
+  Future<void> _loadSharedHistory() async {
+    _sharedHistoryLoaded = true;
+    try {
+      final response = await Supabase.instance.client
+          .from('game_round_states')
+          .select('crash_multiplier')
+          .eq('status', 'crashed')
+          .order('round_number', ascending: false)
+          .limit(10);
+      if (!_alive || !mounted) return;
+      final values = (response as List)
+          .map((row) => row['crash_multiplier'])
+          .map((value) =>
+              value is num ? value.toDouble() : double.tryParse('$value'))
+          .whereType<double>()
+          .toList();
+      setState(() {
+        _history
+          ..clear()
+          ..addAll(values);
+      });
+    } catch (_) {
+      _sharedHistoryLoaded = false;
+    }
+  }
+
+  void _applySharedRound(Map<String, dynamic> round) {
+    final roundIdValue = round['round_id'];
+    final roundId = roundIdValue is num
+        ? roundIdValue.toInt()
+        : int.tryParse('$roundIdValue');
+    if (roundId == null) return;
+    final status = '${round['status'] ?? 'waiting'}';
+    final crashValue = round['crash_multiplier'];
+    final crashAt = crashValue == null
+        ? null
+        : crashValue is num
+            ? crashValue.toDouble()
+            : double.tryParse('$crashValue');
+    _scheduledStartAt =
+        DateTime.tryParse('${round['scheduled_start_at'] ?? ''}')?.toUtc();
+    _roundStartedAt =
+        DateTime.tryParse('${round['started_at'] ?? ''}')?.toUtc();
+
+    final isNewRound = roundId != _sharedRoundId;
+    if (isNewRound) {
+      _flight.stop(canceled: false);
+      _crashExit.reset();
+      _sharedRoundId = roundId;
+      _crashAt = 100;
+      _flying = false;
+      _crashed = false;
+      _roundResolved = false;
+      for (final panel in _betPanels) {
+        panel.ticket = null;
+        panel.status = _PlayerBetStatus.none;
+      }
+      _bets = _makeFakeBets();
+      _roundInitialPlayerCount = _bets.length;
+      _sharedStatus = 'waiting';
+    } else {}
+
+    if (status == 'waiting') {
+      if (isNewRound || _sharedStatus != 'waiting') {
+        _sharedStatus = 'waiting';
+        _crashAt = 100;
+        _flying = false;
+        _crashed = false;
+        _roundResolved = false;
+        final scheduled = _scheduledStartAt;
+        final remaining = scheduled == null
+            ? const Duration(seconds: 5)
+            : scheduled.difference(_serverNow).isNegative
+                ? Duration.zero
+                : scheduled.difference(_serverNow);
+        _countdown.duration = const Duration(seconds: 5);
+        final progress =
+            (1 - remaining.inMilliseconds / 5000).clamp(0.0, 1.0).toDouble();
+        _countdown.forward(from: progress);
+      }
       return;
     }
-  }
 
-  double _makeCrashAt({required bool hasPlayerBet}) {
-    if (hasPlayerBet) return 100;
-    return 1 + _random.nextInt(101) / 100;
-  }
-
-  bool _willPlaceAutomaticBet() {
-    var availableBalance = _balance;
-    var willBet = false;
-    for (final panel in _betPanels) {
-      if (panel.status != _PlayerBetStatus.none || !panel.autoBet) continue;
-      final stake = panel.stake;
-      if (!stake.isFinite || stake <= 0 || stake > availableBalance) continue;
-      availableBalance -= stake;
-      willBet = true;
+    if (status == 'flying') {
+      if (isNewRound || _sharedStatus != 'flying') {
+        _sharedStatus = 'flying';
+        _countdown.stop(canceled: false);
+        for (var i = 0; i < _betPanels.length; i++) {
+          final panel = _betPanels[i];
+          if (panel.status == _PlayerBetStatus.pending) {
+            panel.status = _PlayerBetStatus.active;
+          } else if (panel.status == _PlayerBetStatus.none && panel.autoBet) {
+            _addPanelBet(i, activeImmediately: true);
+          }
+        }
+        _roundInitialPlayerCount = _bets.length;
+        _crashed = false;
+        _flying = true;
+        _crashAt = 100;
+        _roundResolved = false;
+        final elapsed = _elapsedRoundSeconds;
+        final durationSeconds = _flightDuration(100).inMicroseconds /
+            Duration.microsecondsPerSecond;
+        final progress = (elapsed / durationSeconds).clamp(0.0, 1.0).toDouble();
+        _flight.forward(from: progress);
+      }
+      return;
     }
-    return willBet;
+
+    if (status == 'crashed') {
+      _sharedStatus = 'crashed';
+      _crashAt = crashAt ?? _crashAt;
+      if (!_roundResolved) {
+        _roundResolved = true;
+        _flight.stop(canceled: false);
+        _flying = false;
+        _crashed = true;
+        for (final bet in _bets) {
+          if (!bet.isPlayer && bet.exitAt != null && bet.exitAt! > _crashAt) {
+            bet.exitAt = null;
+          }
+        }
+        _previousBets = List<_BetInfo>.of(_bets);
+        for (final panel in _betPanels) {
+          if (panel.status == _PlayerBetStatus.active) {
+            panel.status = _PlayerBetStatus.lost;
+          }
+        }
+        if (_history.isEmpty || _history.first != _crashAt) {
+          _history.insert(0, _crashAt);
+        }
+        if (_history.length > 10) _history.removeLast();
+        unawaited(_crashExit.forward(from: 0));
+      }
+    }
+  }
+
+  DateTime get _serverNow => DateTime.now().toUtc().add(_serverClockOffset);
+
+  double get _elapsedRoundSeconds {
+    final startedAt = _roundStartedAt;
+    if (startedAt == null) return 0;
+    return math.max(
+        0.0,
+        _serverNow.difference(startedAt).inMicroseconds /
+            Duration.microsecondsPerSecond);
   }
 
   Duration _flightDuration(double crashAt) {
@@ -1354,7 +1483,10 @@ class _AviatorScreenState extends State<AviatorScreen>
   }
 
   void _requestPanelBet(int index) {
-    if (_flying || _crashed) return;
+    if (!_roundSyncReady || _sharedStatus != 'waiting' || _flying || _crashed) {
+      _showBetMessage('La manche du serveur n’est pas encore prête.');
+      return;
+    }
     final panel = _betPanels[index];
     if (panel.stake <= 0) {
       _showBetMessage('Saisis un montant valide.');
@@ -1370,7 +1502,7 @@ class _AviatorScreenState extends State<AviatorScreen>
   void _handlePanelAction(int index) {
     final status = _betPanels[index].status;
     if (status == _PlayerBetStatus.active) {
-      _cashOutPanel(index);
+      unawaited(_cashOutPanel(index));
     } else if (status == _PlayerBetStatus.pending) {
       _cancelPanelBet(index);
     } else if (status == _PlayerBetStatus.none) {
@@ -1395,10 +1527,38 @@ class _AviatorScreenState extends State<AviatorScreen>
     });
   }
 
-  void _cashOutPanel(int index) {
-    if (!_flying || _multiplier >= _crashAt) return;
-    final cashoutAt = (_multiplier * 100).floorToDouble() / 100;
-    setState(() => _settlePanelBet(index, cashoutAt));
+  Future<void> _cashOutPanel(int index) async {
+    await _requestServerCashout(index);
+  }
+
+  Future<void> _requestServerCashout(int index, {double? target}) async {
+    if (!_roundSyncReady ||
+        !_flying ||
+        _sharedRoundId == null ||
+        _cashoutsInFlight.contains(index) ||
+        _betPanels[index].status != _PlayerBetStatus.active) {
+      return;
+    }
+    _cashoutsInFlight.add(index);
+    try {
+      final result = await Supabase.instance.client.rpc(
+        'validate_shared_round_cashout',
+        params: {
+          'p_round_id': _sharedRoundId,
+          'p_target_multiplier': target,
+        },
+      );
+      final cashoutAt =
+          result is num ? result.toDouble() : double.tryParse('$result');
+      if (cashoutAt == null || !mounted || !_alive) return;
+      setState(() => _settlePanelBet(index, cashoutAt));
+    } catch (_) {
+      if (mounted && _alive) {
+        _showBetMessage('Cashout non confirmé par le serveur.');
+      }
+    } finally {
+      _cashoutsInFlight.remove(index);
+    }
   }
 
   bool _settlePanelBet(int index, double cashoutAt) {
@@ -1417,14 +1577,6 @@ class _AviatorScreenState extends State<AviatorScreen>
       if (!mounted) return;
       setState(() => _cashoutNotice = null);
     });
-    if (!_cashoutGraceStarted) {
-      _cashoutGraceStarted = true;
-      _roundEndTimer = Timer(const Duration(seconds: 4), () {
-        if (!_alive || !_flying) return;
-        _crashAt = _multiplier;
-        _flight.stop(canceled: false);
-      });
-    }
     return true;
   }
 
@@ -1435,19 +1587,17 @@ class _AviatorScreenState extends State<AviatorScreen>
 
   void _applyAutomaticCashouts() {
     if (!_alive || !_flying) return;
-    var changed = false;
     for (var i = 0; i < _betPanels.length; i++) {
       final panel = _betPanels[i];
       final target = panel.autoCashoutTarget;
       if (panel.autoCashout &&
           panel.status == _PlayerBetStatus.active &&
           target > 1 &&
-          target <= _crashAt &&
+          target <= 100 &&
           _multiplier >= target) {
-        changed = _settlePanelBet(i, target) || changed;
+        unawaited(_requestServerCashout(i, target: target));
       }
     }
-    if (changed && mounted) setState(() {});
   }
 
   void _showBetMessage(String message) {
@@ -1459,14 +1609,21 @@ class _AviatorScreenState extends State<AviatorScreen>
       ));
   }
 
-  double get _multiplier => _flying
-      ? math.exp(math.log(_crashAt) * _flight.value)
-      : (_crashed ? _crashAt : 1.0);
+  double get _multiplier {
+    if (_flying) {
+      return math.exp(.082 * _elapsedRoundSeconds).clamp(1.0, 100.0).toDouble();
+    }
+    return _crashed ? _crashAt : 1.0;
+  }
 
   @override
   void dispose() {
     _alive = false;
-    _roundEndTimer?.cancel();
+    _roundTickTimer?.cancel();
+    final channel = _roundChannel;
+    if (channel != null) {
+      unawaited(Supabase.instance.client.removeChannel(channel));
+    }
     _flight.dispose();
     _countdown.dispose();
     _propeller.dispose();
@@ -1502,6 +1659,25 @@ class _AviatorScreenState extends State<AviatorScreen>
                         isAdmin: widget.isAdmin,
                         onAdminHome: widget.onAdminHome,
                       ),
+                      if (_roundSyncError != null)
+                        Container(
+                          margin: EdgeInsets.fromLTRB(
+                              9 * scale, 5 * scale, 9 * scale, 2 * scale),
+                          padding: EdgeInsets.symmetric(
+                              horizontal: 10 * scale, vertical: 7 * scale),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF38131A),
+                            borderRadius: BorderRadius.circular(8 * scale),
+                          ),
+                          child: Text(
+                            _roundSyncError!,
+                            style: TextStyle(
+                              color: const Color(0xFFFFAAB8),
+                              fontSize: 11 * scale,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
                       _HistoryStrip(values: _history),
                       AnimatedBuilder(
                         animation: Listenable.merge(

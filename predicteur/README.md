@@ -1,6 +1,8 @@
-# Predicteur
+# Predicteur Aviator
 
-Standalone Next.js planner for manually entering a sequence of multipliers and assigning them to a duration or time window.
+Standalone read-only Next.js viewer for the shared Aviator rounds. It reads the
+server state from Supabase, animates the reserved next-round result, then shows
+the confirmed multiplier. Players cannot configure or publish values here.
 
 ## Local development
 
@@ -9,16 +11,38 @@ npm install
 npm run dev
 ```
 
+Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` in
+`predicteur/.env.local`. The page uses the public read-only policy on the
+shared round mirror; no Supabase user account is created and no write access
+is used.
+
 Open `http://localhost:3000`.
+
+## Supabase setup
+
+Run the migrations in order in the Supabase SQL Editor, after the earlier
+account and game migrations:
+
+1. `supabase/migrations/20261208000100_shared_round_engine.sql`
+2. `supabase/migrations/20261210000100_server_owned_prediction_preview.sql`
+
+The second migration creates and publishes a server-owned preview for the next
+round. When that round is inserted, the game engine consumes the same stored
+multiplier and seed, so the displayed value matches its eventual crash result.
+The current round's result remains hidden until it crashes. Player-edited
+prediction policies and the old write RPC are removed.
+
+**The next multiplier is intentionally visible to every visitor of this page
+before the round starts.** Anyone who can see it can know the upcoming result.
 
 ## Vercel
 
-The project uses the Next.js App Router and exports a static site to `out/`. Import the `predicteur` directory as its own Vercel project, or run the Vercel CLI from this directory after signing in and linking the Vercel project.
+Import the `predicteur` directory as its own Vercel project and set
+`NEXT_PUBLIC_SUPABASE_URL` plus `NEXT_PUBLIC_SUPABASE_ANON_KEY` in the project
+environment variables.
 
 ```powershell
 npm run build
 npx vercel login
 npx vercel --prod
 ```
-
-The schedule is saved in the current browser's `localStorage`. There is no login, database, or connection to the mobile game, so a schedule is private to the browser and device where it was created.

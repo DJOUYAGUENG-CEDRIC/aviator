@@ -2,9 +2,8 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Predicteur — Programmer ses cotes",
-  description:
-    "Planificateur personnel pour organiser une suite de cotes sur une durée ou une plage horaire.",
+  title: "Aviator | Resultats serveur",
+  description: "Suivi en lecture seule des manches Aviator partagees par le serveur.",
 };
 
 export const viewport: Viewport = {
