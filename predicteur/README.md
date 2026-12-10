@@ -1,8 +1,10 @@
 # Predicteur Aviator
 
-Standalone read-only Next.js viewer for the shared Aviator rounds. It reads the
-server state from Supabase, animates the reserved next-round result, then shows
-the confirmed multiplier. Players cannot configure or publish values here.
+Standalone Next.js viewer for the shared Aviator rounds. It reads the server
+state from Supabase and offers two local display modes in its menu: follow the
+active round in sync by default, or animate the reserved result one round ahead.
+The preference is saved in the current browser and never changes a server result.
+Players cannot configure or publish multipliers here.
 
 ## Local development
 

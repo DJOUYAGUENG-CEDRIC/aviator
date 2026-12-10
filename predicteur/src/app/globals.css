@@ -276,3 +276,41 @@ body { background: #08090b; color: #f6f6f8; }
   .flight-label { font-size: 9px; }
   .board-footer { font-size: 8px; }
 }
+
+/* Keep the web flight path and airplane anchor aligned with Flutter. */
+.flight-area { transition: none; }
+.flight-line {
+  stroke: #ff1749;
+  stroke-width: 3;
+  filter: blur(.65px);
+  transition: none;
+}
+.flight-plane {
+  aspect-ratio: 2.1073;
+  transform: none;
+}
+
+.display-mode-section { display: grid; gap: 9px; margin-top: 19px; }
+.display-mode-title { margin: 0 0 1px; color: #ff8298; font: 700 10px 'Space Grotesk', sans-serif; letter-spacing: .15em; }
+.display-mode-option {
+  display: flex;
+  width: 100%;
+  min-height: 65px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 12px;
+  border: 1px solid #34343a;
+  border-radius: 12px;
+  color: #eeeeF1;
+  background: #17171a;
+  text-align: left;
+  cursor: pointer;
+}
+.display-mode-option.selected { border-color: rgba(255, 23, 73, .75); background: #211519; }
+.display-mode-option > span { display: grid; gap: 4px; }
+.display-mode-option strong { font-size: 13px; font-weight: 700; }
+.display-mode-option small { color: #aaaab2; font-size: 10px; line-height: 1.4; }
+.display-mode-option i { width: 17px; height: 17px; flex: 0 0 17px; border: 1.5px solid #77777f; border-radius: 50%; }
+.display-mode-option.selected i { border: 5px solid #ff1749; background: #f1f1f3; }
+.display-mode-note { margin: 0; color: #92929a; font-size: 10px; line-height: 1.4; }

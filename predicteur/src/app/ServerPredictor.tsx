@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { getPredictorSupabase } from "../lib/supabase";
 
 type ConnectionState = "connecting" | "connected" | "error";
+type DisplayMode = "synchronized" | "one-ahead";
 type RoundState = {
   round_id: number;
   round_number: number;
@@ -18,11 +19,15 @@ type RoundState = {
 type Phase = "waiting" | "flying" | "exiting" | "revealed";
 type FlightView = { multiplier: number; exitProgress: number };
 
+const DISPLAY_MODE_KEY = "aviator-predictor-display-mode-v2";
 const FLIGHT_RATE = 0.082;
 const EXIT_MS = 520;
 const WIDTH = 720;
-const HEIGHT = 405;
+const HEIGHT = WIDTH / 1.76;
 const TRACK_MAX = 24.42;
+const PLANE_SCALE = WIDTH * 0.28 / 350;
+
+// These are the same sampled positions used by Flutter's _flightPlanePosition.
 const KEYS: ReadonlyArray<readonly [number, number, number]> = [
   [1.00, .015, .940], [1.09, .152, .807], [1.19, .250, .659], [1.29, .300, .537],
   [1.40, .406, .420], [1.52, .454, .337], [1.65, .488, .280], [1.80, .511, .250],
@@ -48,45 +53,41 @@ function positionFor(multiplier: number) {
   const t0 = Math.log(m0), t1 = Math.log(m1), tp = Math.log(mp), tn = Math.log(mn);
   const u = Math.max(0, Math.min(1, (log - t0) / (t1 - t0)));
   const interpolate = (before: number, start: number, end: number, after: number) => {
-    const a = (end - before) / (t1 - tp);
-    const b = (after - start) / (tn - t0);
+    const slope0 = (end - before) / (t1 - tp);
+    const slope1 = (after - start) / (tn - t0);
     const u2 = u * u, u3 = u2 * u;
-    return (2 * u3 - 3 * u2 + 1) * start + (u3 - 2 * u2 + u) * a * (t1 - t0)
-      + (-2 * u3 + 3 * u2) * end + (u3 - u2) * b * (t1 - t0);
+    return (2 * u3 - 3 * u2 + 1) * start
+      + (u3 - 2 * u2 + u) * slope0 * (t1 - t0)
+      + (-2 * u3 + 3 * u2) * end
+      + (u3 - u2) * slope1 * (t1 - t0);
   };
-  return { x: interpolate(xp, x0, x1, xn) * WIDTH, y: interpolate(yp, y0, y1, yn) * HEIGHT };
+
+  // Match Flutter's right-edge clamp so the logo and propeller stay in frame.
+  const maxX = WIDTH - WIDTH * .013 - 460 * PLANE_SCALE - 2;
+  return {
+    x: Math.max(0, Math.min(interpolate(xp, x0, x1, xn) * WIDTH, maxX)),
+    y: interpolate(yp, y0, y1, yn) * HEIGHT,
+  };
 }
 
-const SAMPLES = Array.from({ length: 121 }, (_, i) => positionFor(Math.exp(Math.log(TRACK_MAX) * i / 120)));
-const DISTANCES = SAMPLES.map((point, i) => i === 0 ? 0 : SAMPLES.slice(1, i + 1).reduce((sum, item, j) => {
-  const previous = SAMPLES[j];
-  return sum + Math.hypot(item.x - previous.x, item.y - previous.y);
-}, 0));
-const TOTAL_DISTANCE = DISTANCES.at(-1) || 1;
-const TRAIL_D = `M 0 ${HEIGHT} ${SAMPLES.map((p) => `L ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(" ")}`;
-
-function pathProgress(multiplier: number) {
-  if (multiplier <= 1) return 0;
-  const t = Math.max(0, Math.min(1, Math.log(Math.min(multiplier, TRACK_MAX)) / Math.log(TRACK_MAX)));
-  const sample = t * (SAMPLES.length - 1);
-  const index = Math.min(SAMPLES.length - 2, Math.floor(sample));
-  const fraction = sample - index;
-  const distance = DISTANCES[index] + (DISTANCES[index + 1] - DISTANCES[index]) * fraction;
-  return distance / TOTAL_DISTANCE;
+function curveEndpoint(multiplier: number) {
+  const plane = positionFor(multiplier);
+  return {
+    x: plane.x + WIDTH * .28 * (4 / 300),
+    y: plane.y + HEIGHT * .015,
+  };
 }
 
-function areaPath(reveal: number) {
-  if (reveal <= 0) return "";
-  const distance = Math.min(1, reveal) * TOTAL_DISTANCE;
-  let index = 0;
-  while (index < DISTANCES.length - 2 && DISTANCES[index + 1] < distance) index += 1;
-  const span = DISTANCES[index + 1] - DISTANCES[index];
-  const f = span > 0 ? (distance - DISTANCES[index]) / span : 0;
-  const a = SAMPLES[index], b = SAMPLES[index + 1];
-  const end = { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
-  const points = SAMPLES.slice(0, index + 1).map((p) => `L ${p.x.toFixed(2)} ${p.y.toFixed(2)}`);
-  points.push(`L ${end.x.toFixed(2)} ${end.y.toFixed(2)}`);
-  return `M 0 ${HEIGHT} ${points.join(" ")} L ${end.x.toFixed(2)} ${HEIGHT} Z`;
+// This matches the cubic bezier in Flutter's _FlightPainter, including its
+// control points; the curve endpoint stays attached to the plane's tail.
+function flightCurvePath(multiplier: number) {
+  const end = curveEndpoint(multiplier);
+  return `M 0 ${HEIGHT} C ${(end.x * .15).toFixed(3)} ${HEIGHT} ${(end.x * .72).toFixed(3)} ${(end.y + end.x * .14).toFixed(3)} ${end.x.toFixed(3)} ${end.y.toFixed(3)}`;
+}
+
+function areaPath(multiplier: number) {
+  const end = curveEndpoint(multiplier);
+  return `${flightCurvePath(multiplier)} L ${end.x.toFixed(3)} ${HEIGHT} L 0 ${HEIGHT} Z`;
 }
 
 function multiplierAt(startedAt: string | null) {
@@ -99,31 +100,45 @@ function moneyQuote(value: number) {
   return `${value.toFixed(2).replace(".", ",")}x`;
 }
 
-function FlightBoard({ round, phase, frame, forecastRound, forecastValue }: {
+function FlightBoard({ round, mode, phase, frame }: {
   round: RoundState | null;
+  mode: DisplayMode;
   phase: Phase;
   frame: FlightView;
-  forecastRound: number | null;
-  forecastValue: number | null;
 }) {
   const point = positionFor(frame.multiplier);
-  const progress = phase === "waiting" ? 0 : pathProgress(frame.multiplier);
-  const dashOffset = 1000 * (1 - progress);
+  const graphVisible = phase !== "waiting";
+  const curve = graphVisible ? flightCurvePath(frame.multiplier) : "";
+  const area = graphVisible ? areaPath(frame.multiplier) : "";
+  const exitOffset = WIDTH * 1.15 * frame.exitProgress ** 3;
   const planeStyle = {
-    left: `${point.x / WIDTH * 100 + .7 + frame.exitProgress * 115}%`,
-    top: `${point.y / HEIGHT * 100}%`,
-    opacity: phase === "exiting" ? 1 - frame.exitProgress : 1,
+    left: `${(point.x + WIDTH * .013 - 7 * PLANE_SCALE + exitOffset) / WIDTH * 100}%`,
+    top: `${(point.y + HEIGHT * .015 - 163 * PLANE_SCALE) / HEIGHT * 100}%`,
   } as const;
+
+  const previewAvailable = round?.next_round_number !== null
+    && round?.next_round_number !== undefined
+    && round?.next_round_multiplier !== null
+    && round?.next_round_multiplier !== undefined;
+  const shownRound = mode === "one-ahead"
+    ? previewAvailable ? round?.next_round_number : null
+    : round?.round_number ?? null;
+  const isAheadResult = mode === "one-ahead" && phase === "revealed" && previewAvailable;
+  const serverCrashed = mode === "synchronized" && round?.status === "crashed";
+  const shownMultiplier = mode === "one-ahead"
+    ? previewAvailable ? isAheadResult ? round?.next_round_multiplier ?? null : frame.multiplier : null
+    : serverCrashed ? round?.crash_multiplier ?? null : frame.multiplier;
+  const label = mode === "one-ahead"
+    ? isAheadResult ? "COTE PRÉDITE" : phase === "flying" || phase === "exiting" ? "PRÉVISION EN COURS" : "PROCHAINE PRÉVISION"
+    : serverCrashed ? "RÉSULTAT SERVEUR" : round?.status === "flying" ? "MANCHE SERVEUR EN COURS" : "EN ATTENTE DU SERVEUR";
 
   return (
     <div className="aviator-board">
       <div className="board-rays" />
       <div className="board-vignette" />
       <svg className="flight-graph" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">
-        <defs><linearGradient id="flight-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#ff1749" stopOpacity=".32" /><stop offset="1" stopColor="#ff1749" stopOpacity="0" /></linearGradient></defs>
-        <path className="flight-area" d={areaPath(progress)} fill="url(#flight-fill)" />
-        <path className="flight-glow" d={TRAIL_D} pathLength="1000" strokeDasharray="1000" strokeDashoffset={dashOffset} />
-        <path className="flight-line" d={TRAIL_D} pathLength="1000" strokeDasharray="1000" strokeDashoffset={dashOffset} />
+        <path className="flight-area" d={area} fill="#a90039" fillOpacity=".663" />
+        <path className="flight-line" d={curve} />
       </svg>
 
       {phase !== "revealed" ? (
@@ -146,26 +161,20 @@ function FlightBoard({ round, phase, frame, forecastRound, forecastValue }: {
       ) : null}
 
       <div className="server-round-pill">
-        {forecastRound ? `PRÉVISION · MANCHE #${forecastRound}` : round ? `SERVEUR · MANCHE #${round.round_number}` : "SERVEUR · EN ATTENTE"}
+        {shownRound ? `${mode === "one-ahead" ? "PRÉVISION" : "SERVEUR"} · MANCHE #${shownRound}` : "SERVEUR · EN ATTENTE"}
       </div>
       <div className="flight-readout" aria-live="polite">
-        <span className="flight-label">
-          {phase === "revealed" ? "COTE PRÉDITE" : phase === "flying" || phase === "exiting" ? "PRÉVISION EN COURS" : round?.status === "flying" ? "MANCHE SERVEUR EN COURS" : "PROCHAINE PRÉVISION"}
-        </span>
+        <span className="flight-label">{label}</span>
         <strong className={phase === "revealed" ? "revealed-quote" : ""}>
-          {phase === "revealed" && forecastValue !== null
-            ? moneyQuote(forecastValue)
-            : phase === "flying" || phase === "exiting"
-              ? moneyQuote(frame.multiplier)
-              : round?.status === "flying"
-                ? moneyQuote(multiplierAt(round.started_at))
-                : "—,—x"}
+          {shownMultiplier === null || shownMultiplier === undefined ? "—,—x" : moneyQuote(shownMultiplier)}
         </strong>
-        {phase === "revealed" && forecastValue !== null ? <span className="predicted-caption">Cote prédite : {moneyQuote(forecastValue)}</span> : null}
+        {isAheadResult && shownMultiplier !== null && shownMultiplier !== undefined
+          ? <span className="predicted-caption">Cote prédite : {moneyQuote(shownMultiplier)}</span>
+          : null}
       </div>
       <div className="board-footer">
         <span className={`flight-status-dot ${phase}`} />
-        <span>{phase === "flying" || phase === "exiting" ? "MANCHE PRÉDICTIVE EN COURS" : phase === "revealed" ? "RÉSULTAT DU SERVEUR · EN ATTENTE DU TOUR SUIVANT" : "LE PRÉDICTEUR SUIT LE SERVEUR"}</span>
+        <span>{mode === "one-ahead" ? "APERÇU DU SERVEUR · UNE MANCHE EN AVANCE" : "AFFICHAGE SYNCHRONISÉ AVEC LE SERVEUR"}</span>
       </div>
     </div>
   );
@@ -178,11 +187,21 @@ export default function ServerPredictor() {
   const [history, setHistory] = useState<Array<{ round_number: number; multiplier: number }>>([]);
   const [phase, setPhase] = useState<Phase>("waiting");
   const [frame, setFrame] = useState<FlightView>({ multiplier: 1, exitProgress: 0 });
-  const [forecastRound, setForecastRound] = useState<number | null>(null);
-  const [forecastValue, setForecastValue] = useState<number | null>(null);
+  const [displayMode, setDisplayMode] = useState<DisplayMode>("synchronized");
+  const [modeReady, setModeReady] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const lastForecastNumber = useRef<number | null>(null);
+  const lastForecastKey = useRef<string | null>(null);
   const animationFrame = useRef<number | null>(null);
+
+  useEffect(() => {
+    const savedMode = window.localStorage.getItem(DISPLAY_MODE_KEY);
+    if (savedMode === "synchronized" || savedMode === "one-ahead") setDisplayMode(savedMode);
+    setModeReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (modeReady) window.localStorage.setItem(DISPLAY_MODE_KEY, displayMode);
+  }, [displayMode, modeReady]);
 
   useEffect(() => {
     let disposed = false;
@@ -203,7 +222,7 @@ export default function ServerPredictor() {
         setRound(null);
         return;
       }
-      const next: RoundState = {
+      setRound({
         round_id: Number(data.round_id),
         round_number: Number(data.round_number),
         status: data.status as RoundState["status"],
@@ -213,8 +232,7 @@ export default function ServerPredictor() {
         crash_multiplier: data.crash_multiplier === null ? null : Number(data.crash_multiplier),
         next_round_number: data.next_round_number === null ? null : Number(data.next_round_number),
         next_round_multiplier: data.next_round_multiplier === null ? null : Number(data.next_round_multiplier),
-      };
-      setRound(next);
+      });
 
       const { data: historyData, error: historyError } = await supabase
         .from("game_round_states")
@@ -223,59 +241,11 @@ export default function ServerPredictor() {
         .order("round_number", { ascending: false })
         .limit(8);
       if (!historyError && !disposed && historyData) {
-        setHistory(historyData.map((row) => ({ round_number: Number(row.round_number), multiplier: Number(row.crash_multiplier) })));
+        setHistory(historyData.map((row) => ({
+          round_number: Number(row.round_number),
+          multiplier: Number(row.crash_multiplier),
+        })));
       }
-
-      const previewNumber = next.next_round_number;
-      const previewMultiplier = next.next_round_multiplier;
-      if (previewNumber === null || previewMultiplier === null) {
-        setForecastRound(null);
-        setForecastValue(null);
-        setPhase("waiting");
-        lastForecastNumber.current = null;
-        if (animationFrame.current !== null) window.cancelAnimationFrame(animationFrame.current);
-        animationFrame.current = null;
-        return;
-      }
-      setForecastRound(previewNumber);
-      setForecastValue(previewMultiplier);
-      if (lastForecastNumber.current === previewNumber) return;
-
-      if (animationFrame.current !== null) window.cancelAnimationFrame(animationFrame.current);
-      lastForecastNumber.current = previewNumber;
-      const naturalDuration = Math.max(1200, Math.log(Math.max(1.01, previewMultiplier)) / FLIGHT_RATE * 1000);
-      // Finish the preview flight within the server's five-second inter-round pause.
-      const duration = Math.min(naturalDuration, 4000);
-      setFrame({ multiplier: 1, exitProgress: 0 });
-      setPhase("flying");
-
-      const started = performance.now();
-      const step = (timestamp: number) => {
-        if (disposed) return;
-        const elapsed = Math.max(0, timestamp - started);
-        const t = Math.min(1, elapsed / duration);
-        const value = Math.min(previewMultiplier, Math.exp(Math.log(Math.max(1.01, previewMultiplier)) * t));
-        setFrame({ multiplier: Math.max(1, value), exitProgress: 0 });
-        if (t < 1) {
-          animationFrame.current = window.requestAnimationFrame(step);
-        } else {
-          setFrame({ multiplier: previewMultiplier, exitProgress: 0 });
-          setPhase("exiting");
-          const exitStarted = performance.now();
-          const exit = (exitTimestamp: number) => {
-            if (disposed) return;
-            const exitT = Math.min(1, (exitTimestamp - exitStarted) / EXIT_MS);
-            setFrame({ multiplier: previewMultiplier, exitProgress: exitT });
-            if (exitT < 1) animationFrame.current = window.requestAnimationFrame(exit);
-            else {
-              animationFrame.current = null;
-              setPhase("revealed");
-            }
-          };
-          animationFrame.current = window.requestAnimationFrame(exit);
-        }
-      };
-      animationFrame.current = window.requestAnimationFrame(step);
     };
 
     const connect = async () => {
@@ -310,6 +280,7 @@ export default function ServerPredictor() {
         setConnectionError(error instanceof Error ? error.message : "Connexion au serveur impossible.");
       }
     };
+
     void connect();
     return () => {
       disposed = true;
@@ -318,14 +289,136 @@ export default function ServerPredictor() {
     };
   }, []);
 
+  useEffect(() => {
+    if (displayMode !== "one-ahead") {
+      lastForecastKey.current = null;
+      return;
+    }
+
+    const previewRound = round?.next_round_number ?? null;
+    const previewValue = round?.next_round_multiplier ?? null;
+    if (previewRound === null || previewValue === null) {
+      setPhase("waiting");
+      setFrame({ multiplier: 1, exitProgress: 0 });
+      lastForecastKey.current = null;
+      return;
+    }
+
+    const forecastKey = `${previewRound}:${previewValue}`;
+    if (lastForecastKey.current === forecastKey) return;
+    lastForecastKey.current = forecastKey;
+    if (animationFrame.current !== null) window.cancelAnimationFrame(animationFrame.current);
+
+    const naturalDuration = Math.max(1200, Math.log(Math.max(1.01, previewValue)) / FLIGHT_RATE * 1000);
+    const duration = Math.min(naturalDuration, 4000);
+    setFrame({ multiplier: 1, exitProgress: 0 });
+    setPhase("flying");
+
+    let cancelled = false;
+    let frameId = 0;
+    const started = performance.now();
+    const step = (timestamp: number) => {
+      if (cancelled) return;
+      const t = Math.min(1, Math.max(0, timestamp - started) / duration);
+      const multiplier = Math.min(previewValue, Math.exp(Math.log(Math.max(1.01, previewValue)) * t));
+      setFrame({ multiplier: Math.max(1, multiplier), exitProgress: 0 });
+      if (t < 1) {
+        frameId = window.requestAnimationFrame(step);
+        animationFrame.current = frameId;
+        return;
+      }
+
+      setFrame({ multiplier: previewValue, exitProgress: 0 });
+      setPhase("exiting");
+      const exitStarted = performance.now();
+      const exit = (exitTimestamp: number) => {
+        if (cancelled) return;
+        const exitProgress = Math.min(1, (exitTimestamp - exitStarted) / EXIT_MS);
+        setFrame({ multiplier: previewValue, exitProgress });
+        if (exitProgress < 1) {
+          frameId = window.requestAnimationFrame(exit);
+          animationFrame.current = frameId;
+        } else {
+          animationFrame.current = null;
+          setPhase("revealed");
+        }
+      };
+      frameId = window.requestAnimationFrame(exit);
+      animationFrame.current = frameId;
+    };
+
+    frameId = window.requestAnimationFrame(step);
+    animationFrame.current = frameId;
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frameId);
+      if (animationFrame.current === frameId) animationFrame.current = null;
+    };
+  }, [displayMode, round?.next_round_number, round?.next_round_multiplier]);
+
+  useEffect(() => {
+    if (displayMode !== "synchronized") return;
+    lastForecastKey.current = null;
+    if (!round) {
+      setPhase("waiting");
+      setFrame({ multiplier: 1, exitProgress: 0 });
+      return;
+    }
+
+    if (round.status === "waiting") {
+      setPhase("waiting");
+      setFrame({ multiplier: 1, exitProgress: 0 });
+      return;
+    }
+
+    let cancelled = false;
+    let frameId = 0;
+    if (round.status === "flying") {
+      setPhase("flying");
+      const tick = () => {
+        if (cancelled) return;
+        setFrame({ multiplier: multiplierAt(round.started_at), exitProgress: 0 });
+        frameId = window.requestAnimationFrame(tick);
+        animationFrame.current = frameId;
+      };
+      frameId = window.requestAnimationFrame(tick);
+      animationFrame.current = frameId;
+    } else {
+      const finalMultiplier = round.crash_multiplier ?? 1;
+      setFrame({ multiplier: finalMultiplier, exitProgress: 0 });
+      setPhase("exiting");
+      const exitStarted = performance.now();
+      const exit = (timestamp: number) => {
+        if (cancelled) return;
+        const exitProgress = Math.min(1, (timestamp - exitStarted) / EXIT_MS);
+        setFrame({ multiplier: finalMultiplier, exitProgress });
+        if (exitProgress < 1) {
+          frameId = window.requestAnimationFrame(exit);
+          animationFrame.current = frameId;
+        } else {
+          animationFrame.current = null;
+          setPhase("revealed");
+        }
+      };
+      frameId = window.requestAnimationFrame(exit);
+      animationFrame.current = frameId;
+    }
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frameId);
+      if (animationFrame.current === frameId) animationFrame.current = null;
+    };
+  }, [displayMode, round?.round_id, round?.status, round?.started_at, round?.crash_multiplier]);
+
   const serverStatus = connection === "connecting" ? "Connexion au serveur…"
     : connection === "error" ? connectionError || "Serveur indisponible"
       : round?.status === "flying" ? `Manche serveur #${round.round_number} en cours`
         : round?.status === "crashed" ? `Manche #${round.round_number} terminée`
           : round ? `Manche serveur #${round.round_number} en préparation` : "En attente de la première manche";
-  const countdownText = connection === "connected"
-    ? "Prévision serveur · une manche à l’avance"
-    : "Connexion aux résultats partagés";
+  const modeSummary = displayMode === "one-ahead"
+    ? "Aperçu exact d'une manche avant son lancement"
+    : "Cote et résultat affichés au rythme de la manche serveur";
 
   return (
     <main className="aviator-screen">
@@ -346,19 +439,13 @@ export default function ServerPredictor() {
         )) : <span className="history-empty">Résultats des manches serveur</span>}
       </div>
 
-      <section className="game-stage" aria-label="Prédiction partagée du serveur">
-        <FlightBoard
-          round={round}
-          phase={phase}
-          frame={{ ...frame, multiplier: phase === "flying" || phase === "exiting" ? frame.multiplier : phase === "revealed" && forecastValue !== null ? forecastValue : round?.status === "flying" ? multiplierAt(round.started_at) : 1 }}
-          forecastRound={forecastRound}
-          forecastValue={forecastValue}
-        />
+      <section className="game-stage" aria-label="Résultats partagés du serveur">
+        <FlightBoard round={round} mode={displayMode} phase={phase} frame={frame} />
         <div className="stage-status">
           <span className={`status-pip ${connection}`} />
           <span>{serverStatus}</span>
           <span className="stage-separator">·</span>
-          <span>{countdownText}</span>
+          <span>{modeSummary}</span>
         </div>
       </section>
 
@@ -370,7 +457,21 @@ export default function ServerPredictor() {
               <button type="button" className="drawer-close" aria-label="Fermer" onClick={() => setMenuOpen(false)}>×</button>
             </div>
             <div className="readonly-status"><i className={`connection-dot ${connection}`} /><span>{serverStatus}</span></div>
-            <p className="drawer-note">Les manches, les prévisions et les résultats proviennent du serveur. Cette page est en lecture seule.</p>
+
+            <section className="display-mode-section" aria-label="Mode d'affichage du prédicteur">
+              <p className="display-mode-title">MODE D'AFFICHAGE</p>
+              <button type="button" className={`display-mode-option ${displayMode === "synchronized" ? "selected" : ""}`} aria-pressed={displayMode === "synchronized"} onClick={() => setDisplayMode("synchronized")}>
+                <span><strong>Synchronisé au serveur</strong><small>La cote évolue pendant la manche réelle, puis son résultat apparaît.</small></span>
+                <i />
+              </button>
+              <button type="button" className={`display-mode-option ${displayMode === "one-ahead" ? "selected" : ""}`} aria-pressed={displayMode === "one-ahead"} onClick={() => setDisplayMode("one-ahead")}>
+                <span><strong>Une manche en avance</strong><small>L'avion simule la cote réservée à la prochaine manche.</small></span>
+                <i />
+              </button>
+              <p className="display-mode-note">Ce choix est enregistré sur cet appareil. Il ne change aucun résultat du serveur.</p>
+            </section>
+
+            <p className="drawer-note">Les manches et leurs cotes viennent du serveur. Aucun résultat ne peut être modifié depuis cette page.</p>
             <div className="server-history-list">
               {history.map((item) => (
                 <div className="server-history-row" key={item.round_number}>
