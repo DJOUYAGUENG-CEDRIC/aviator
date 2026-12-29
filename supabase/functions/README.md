@@ -22,4 +22,7 @@ vérifie que l'appelant est un administrateur actif avant d'appliquer une
 modification. Ne retire pas cette validation du code.
 
 Les migrations qui créent `profiles`, `is_active_account()` et
-`access_expires_at` doivent avoir été appliquées avant le déploiement.
+`access_expires_at` doivent avoir été appliquées avant le déploiement. Pour la
+limite d’appareils, applique aussi
+`supabase/migrations/20261229000300_account_device_limits.sql` avant de
+redéployer la fonction mise à jour.

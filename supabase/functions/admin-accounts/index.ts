@@ -103,6 +103,15 @@ async function requirePlayer(
   return data.id;
 }
 
+function deviceLimitFrom(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 10) {
+    throw new Response("Le nombre d’appareils doit être compris entre 1 et 10.", {
+      status: 400,
+    });
+  }
+  return value;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "Méthode non autorisée." }, 405);
@@ -131,6 +140,13 @@ Deno.serve(async (req: Request) => {
         const displayName = typeof body.display_name === "string"
           ? body.display_name.trim()
           : "";
+        let maxDevices: number;
+        try {
+          maxDevices = deviceLimitFrom(body.max_devices ?? 2);
+        } catch (error) {
+          if (error instanceof Response) return json({ error: await error.text() }, error.status);
+          throw error;
+        }
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           return json({ error: "Adresse e-mail invalide." }, 400);
         }
@@ -162,6 +178,7 @@ Deno.serve(async (req: Request) => {
           role: "player",
           status: "active",
           access_expires_at: accessExpiresAt,
+          max_devices: maxDevices,
         }, { onConflict: "id" });
         if (profileError) {
           await admin.auth.admin.deleteUser(created.user.id);
@@ -171,6 +188,7 @@ Deno.serve(async (req: Request) => {
           id: created.user.id,
           username,
           access_expires_at: accessExpiresAt,
+          max_devices: maxDevices,
         }, 201);
       }
 
@@ -196,6 +214,23 @@ Deno.serve(async (req: Request) => {
           .eq("id", playerId);
         if (error) return json({ error: "Mise à jour de la durée d’accès impossible." }, 400);
         return json({ id: playerId, access_expires_at: accessExpiresAt });
+      }
+
+      case "set_device_limit": {
+        const playerId = await requirePlayer(admin, body.player_id, adminId);
+        let maxDevices: number;
+        try {
+          maxDevices = deviceLimitFrom(body.max_devices);
+        } catch (error) {
+          if (error instanceof Response) return json({ error: await error.text() }, error.status);
+          throw error;
+        }
+        const { error } = await admin
+          .from("profiles")
+          .update({ max_devices: maxDevices })
+          .eq("id", playerId);
+        if (error) return json({ error: "Mise à jour de la limite d’appareils impossible." }, 400);
+        return json({ id: playerId, max_devices: maxDevices });
       }
 
       default:

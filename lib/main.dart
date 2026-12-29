@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'account_device.dart';
 import 'admin_panel.dart';
 
 const Color _page = Color(0xFF08090A);
@@ -192,6 +193,18 @@ class _AuthGateState extends State<_AuthGate> {
         'Aucun profil joueur ou administrateur actif n’est associé à ce compte.',
       );
     }
+    if (role == 'player') {
+      try {
+        await registerAccountDevice(_client);
+      } on PostgrestException catch (error) {
+        if (error.message.contains('DEVICE_LIMIT_REACHED')) {
+          throw const _AccountAccessException(
+            'La limite d’appareils de ce compte est atteinte. Contacte l’administrateur pour la modifier.',
+          );
+        }
+        rethrow;
+      }
+    }
     return role!;
   }
 
@@ -254,6 +267,13 @@ class _AuthGateState extends State<_AuthGate> {
 
   Future<void> _signOut() async {
     _accountGuardTimer?.cancel();
+    if (_role == 'player') {
+      try {
+        await unregisterAccountDevice(_client);
+      } catch (_) {
+        // Sign out still needs to complete if the device registry is offline.
+      }
+    }
     await _client.auth.signOut();
     if (!mounted) return;
     setState(() {
@@ -279,7 +299,25 @@ class _AuthGateState extends State<_AuthGate> {
     if (_role == null || _client.auth.currentUser == null) return;
     try {
       final active = await _client.rpc('is_active_account');
-      if (active == true || !mounted) return;
+      if (active != true && mounted) {
+        _accountGuardTimer?.cancel();
+        await _client.auth.signOut();
+        if (!mounted) return;
+        setState(() {
+          _role = null;
+          _showGame = false;
+          _showAdmin = false;
+          _gameStarted = false;
+          _demoBalance.value = 10000;
+          _loginMessage =
+              'Ce compte est suspendu ou son accès a expiré. Contacte l’administrateur.';
+        });
+        return;
+      }
+      if (!mounted) return;
+      if (_role == 'player') await registerAccountDevice(_client);
+    } on PostgrestException catch (error) {
+      if (!error.message.contains('DEVICE_LIMIT_REACHED')) return;
       _accountGuardTimer?.cancel();
       await _client.auth.signOut();
       if (!mounted) return;
@@ -289,8 +327,7 @@ class _AuthGateState extends State<_AuthGate> {
         _showAdmin = false;
         _gameStarted = false;
         _demoBalance.value = 10000;
-        _loginMessage =
-            'Ce compte est suspendu ou son accès a expiré. Contacte l’administrateur.';
+        _loginMessage = 'La limite d’appareils de ce compte est atteinte. Contacte l’administrateur.';
       });
     } catch (_) {
       // A transient network failure must not be treated as an account ban.
@@ -1054,6 +1091,7 @@ class _AviatorScreenState extends State<AviatorScreen>
   String _sharedStatus = 'connecting';
   DateTime? _scheduledStartAt;
   DateTime? _roundStartedAt;
+  DateTime? _roundFinishedAt;
   Duration _serverClockOffset = Duration.zero;
   String? _roundSyncError;
   bool _roundSyncReady = false;
@@ -1076,7 +1114,7 @@ class _AviatorScreenState extends State<AviatorScreen>
     _crashExit = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 300),
-    );
+    )..addStatusListener(_onCrashExitStatus);
     _propeller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 530),
@@ -1228,9 +1266,20 @@ class _AviatorScreenState extends State<AviatorScreen>
         DateTime.tryParse('${round['scheduled_start_at'] ?? ''}')?.toUtc();
     _roundStartedAt =
         DateTime.tryParse('${round['started_at'] ?? ''}')?.toUtc();
+    _roundFinishedAt =
+        DateTime.tryParse('${round['finished_at'] ?? ''}')?.toUtc();
 
     final isNewRound = roundId != _sharedRoundId;
     if (isNewRound) {
+      // A player can place a bet during the inter-round pause before the
+      // server publishes the next round id. Keep those pending tickets and
+      // attach them to the new round instead of silently discarding them.
+      final pendingTickets = _betPanels
+          .where((panel) =>
+              panel.status == _PlayerBetStatus.pending &&
+              panel.ticket != null)
+          .map((panel) => panel.ticket!)
+          .toList();
       _flight.stop(canceled: false);
       _crashExit.reset();
       _sharedRoundId = roundId;
@@ -1239,10 +1288,13 @@ class _AviatorScreenState extends State<AviatorScreen>
       _crashed = false;
       _roundResolved = false;
       for (final panel in _betPanels) {
-        panel.ticket = null;
-        panel.status = _PlayerBetStatus.none;
+        if (panel.status != _PlayerBetStatus.pending) {
+          panel.ticket = null;
+          panel.status = _PlayerBetStatus.none;
+        }
+        panel.queuedForNextRound = false;
       }
-      _bets = _makeFakeBets();
+      _bets = [..._makeFakeBets(), ...pendingTickets];
       _roundInitialPlayerCount = _bets.length;
       _sharedStatus = 'waiting';
     } else {}
@@ -1295,9 +1347,9 @@ class _AviatorScreenState extends State<AviatorScreen>
     }
 
     if (status == 'crashed') {
-      _sharedStatus = 'crashed';
       _crashAt = crashAt ?? _crashAt;
       if (!_roundResolved) {
+        _sharedStatus = 'crashed';
         _roundResolved = true;
         _flight.stop(canceled: false);
         _flying = false;
@@ -1310,7 +1362,9 @@ class _AviatorScreenState extends State<AviatorScreen>
         _previousBets = List<_BetInfo>.of(_bets);
         for (final panel in _betPanels) {
           if (panel.status == _PlayerBetStatus.active) {
-            panel.status = _PlayerBetStatus.lost;
+            panel.status = _PlayerBetStatus.none;
+            panel.ticket = null;
+            panel.queuedForNextRound = false;
           }
         }
         if (_history.isEmpty || _history.first != _crashAt) {
@@ -1320,6 +1374,33 @@ class _AviatorScreenState extends State<AviatorScreen>
         unawaited(_crashExit.forward(from: 0));
       }
     }
+  }
+
+  void _onCrashExitStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed ||
+        !_alive ||
+        !mounted ||
+        !_roundResolved ||
+        _sharedStatus != 'crashed') {
+      return;
+    }
+
+    // The server waits five seconds after the crash before opening the next
+    // round. Show the partner screen during that pause instead of leaving the
+    // just-crashed plane on screen until the next database row appears.
+    final pauseEndsAt =
+        (_roundFinishedAt ?? _serverNow).add(const Duration(seconds: 5));
+    final remaining = pauseEndsAt.difference(_serverNow);
+    final progress = (1 - remaining.inMilliseconds / 5000)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    _countdown.duration = const Duration(seconds: 5);
+    setState(() {
+      _sharedStatus = 'waiting';
+      _crashed = false;
+      _flying = false;
+    });
+    _countdown.forward(from: progress);
   }
 
   DateTime get _serverNow => DateTime.now().toUtc().add(_serverClockOffset);
@@ -1401,30 +1482,22 @@ class _AviatorScreenState extends State<AviatorScreen>
       ));
     }
 
-    // Keep at least 40% of the round's starting count visible. Space bot
-    // cashouts through the flight so the displayed count still falls gradually.
+    // Keep at least 40% of the round's starting count visible. The first bot
+    // cashes out as the flight begins, then cashouts become denser as the
+    // multiplier rises so the displayed player count falls progressively faster.
     final minimumRemainingPlayers = (count * 40 / 100).ceil();
     final botWinLimit = math.max(0, count - minimumRemainingPlayers).toInt();
-    const cashoutPacingWindow = .76;
-    const minCashoutSpacingMs = 500;
-    final durationMs = _flightDuration(_crashAt).inMilliseconds;
-    final pacedWinLimit = math
-        .max(
-          0,
-          (durationMs * cashoutPacingWindow / minCashoutSpacingMs).floor() - 1,
-        )
-        .toInt();
-    final winnerCount = math.min(botWinLimit, pacedWinLimit).toInt();
-    if (_crashAt > 1.05 && winnerCount > 0) {
+    final winnerCount = botWinLimit;
+    if (_crashAt > 1 && winnerCount > 0) {
       final winnerIndexes = List<int>.generate(count, (index) => index)
         ..shuffle(_random);
-      final firstProgress = .12;
-      final progressRange = cashoutPacingWindow;
-      for (var i = 0; i < winnerCount; i++) {
-        final progress =
-            firstProgress + progressRange * (i + 1) / (winnerCount + 1);
-        entries[winnerIndexes[i]].exitAt =
-            math.exp(math.log(_crashAt) * progress);
+      entries[winnerIndexes.first].exitAt = 1.0001;
+      for (var i = 1; i < winnerCount; i++) {
+        final fraction = i / math.max(1, winnerCount - 1);
+        final progress = .92 * math.pow(fraction, .68);
+        entries[winnerIndexes[i]].exitAt = math.exp(
+          math.log(_crashAt) * progress,
+        );
       }
     }
 
@@ -1456,7 +1529,11 @@ class _AviatorScreenState extends State<AviatorScreen>
     return players.take(3).toList();
   }
 
-  bool _addPanelBet(int index, {bool activeImmediately = false}) {
+  bool _addPanelBet(
+    int index, {
+    bool activeImmediately = false,
+    bool forNextRound = false,
+  }) {
     final panel = _betPanels[index];
     final stake = panel.stake;
     if (panel.status != _PlayerBetStatus.none ||
@@ -1477,13 +1554,19 @@ class _AviatorScreenState extends State<AviatorScreen>
     panel.ticket = bet;
     panel.status =
         activeImmediately ? _PlayerBetStatus.active : _PlayerBetStatus.pending;
+    panel.queuedForNextRound = forNextRound;
     widget.balance.value -= stake;
-    _bets.add(bet);
+    if (!forNextRound) _bets.add(bet);
     return true;
   }
 
   void _requestPanelBet(int index) {
-    if (!_roundSyncReady || _sharedStatus != 'waiting' || _flying || _crashed) {
+    final queueForNextRound = _sharedStatus == 'flying' && _flying;
+    final canBetForCurrentRound =
+        _sharedStatus == 'waiting' && !_flying && !_crashed;
+    if (!_roundSyncReady ||
+        _crashed ||
+        (!canBetForCurrentRound && !queueForNextRound)) {
       _showBetMessage('La manche du serveur n’est pas encore prête.');
       return;
     }
@@ -1496,7 +1579,7 @@ class _AviatorScreenState extends State<AviatorScreen>
       _showBetMessage('Solde insuffisant.');
       return;
     }
-    setState(() => _addPanelBet(index));
+    setState(() => _addPanelBet(index, forNextRound: queueForNextRound));
   }
 
   void _handlePanelAction(int index) {
@@ -1513,10 +1596,7 @@ class _AviatorScreenState extends State<AviatorScreen>
   void _cancelPanelBet(int index) {
     final panel = _betPanels[index];
     final bet = panel.ticket;
-    if (_flying ||
-        _crashed ||
-        panel.status != _PlayerBetStatus.pending ||
-        bet == null) {
+    if (panel.status != _PlayerBetStatus.pending || bet == null) {
       return;
     }
     setState(() {
@@ -1524,6 +1604,7 @@ class _AviatorScreenState extends State<AviatorScreen>
       widget.balance.value += bet.stake;
       panel.ticket = null;
       panel.status = _PlayerBetStatus.none;
+      panel.queuedForNextRound = false;
     });
   }
 
@@ -1566,7 +1647,9 @@ class _AviatorScreenState extends State<AviatorScreen>
     final bet = panel.ticket;
     if (panel.status != _PlayerBetStatus.active || bet == null) return false;
     bet.exitAt = cashoutAt;
-    panel.status = _PlayerBetStatus.cashedOut;
+    panel.status = _PlayerBetStatus.none;
+    panel.ticket = null;
+    panel.queuedForNextRound = false;
     widget.balance.value += bet.stake * cashoutAt;
     _cashoutNoticeTimer?.cancel();
     _cashoutNotice = _CashoutNotice(
@@ -1710,6 +1793,10 @@ class _AviatorScreenState extends State<AviatorScreen>
                           model: _betPanels[0],
                           isFlying: _flying,
                           isCrashed: _crashed,
+                          canPlaceBet: _roundSyncReady &&
+                              !_crashed &&
+                              ((_sharedStatus == 'waiting' && !_flying) ||
+                                  (_sharedStatus == 'flying' && _flying)),
                           multiplier: _multiplier,
                           onStakeChanged: (value) =>
                               setState(() => _betPanels[0].stake = value),
@@ -1730,6 +1817,10 @@ class _AviatorScreenState extends State<AviatorScreen>
                           model: _betPanels[1],
                           isFlying: _flying,
                           isCrashed: _crashed,
+                          canPlaceBet: _roundSyncReady &&
+                              !_crashed &&
+                              ((_sharedStatus == 'waiting' && !_flying) ||
+                                  (_sharedStatus == 'flying' && _flying)),
                           multiplier: _multiplier,
                           onStakeChanged: (value) =>
                               setState(() => _betPanels[1].stake = value),
@@ -2955,7 +3046,7 @@ class _AirplaneMark extends StatelessWidget {
       );
 }
 
-enum _PlayerBetStatus { none, pending, active, cashedOut, lost }
+enum _PlayerBetStatus { none, pending, active }
 
 class _BetPanelModel {
   double stake = 50;
@@ -2965,6 +3056,7 @@ class _BetPanelModel {
   double autoCashoutTarget = 1.10;
   _PlayerBetStatus status = _PlayerBetStatus.none;
   _BetInfo? ticket;
+  bool queuedForNextRound = false;
 }
 
 class _BetPanel extends StatefulWidget {
@@ -2973,6 +3065,7 @@ class _BetPanel extends StatefulWidget {
     required this.model,
     required this.isFlying,
     required this.isCrashed,
+    required this.canPlaceBet,
     required this.multiplier,
     required this.onStakeChanged,
     required this.onAutoBetChanged,
@@ -2984,6 +3077,7 @@ class _BetPanel extends StatefulWidget {
   final _BetPanelModel model;
   final bool isFlying;
   final bool isCrashed;
+  final bool canPlaceBet;
   final double multiplier;
   final ValueChanged<double> onStakeChanged;
   final ValueChanged<bool> onAutoBetChanged;
@@ -3036,13 +3130,12 @@ class _BetPanelState extends State<_BetPanel> {
   bool get _actionEnabled {
     switch (widget.model.status) {
       case _PlayerBetStatus.none:
+        return widget.canPlaceBet;
       case _PlayerBetStatus.pending:
-        return !widget.isFlying && !widget.isCrashed;
+        return widget.model.queuedForNextRound ||
+            (!widget.isFlying && !widget.isCrashed);
       case _PlayerBetStatus.active:
         return widget.isFlying && widget.multiplier < 80.91;
-      case _PlayerBetStatus.cashedOut:
-      case _PlayerBetStatus.lost:
-        return false;
     }
   }
 
@@ -3054,22 +3147,13 @@ class _BetPanelState extends State<_BetPanel> {
         return 'Cancel';
       case _PlayerBetStatus.active:
         return 'Cash Out';
-      case _PlayerBetStatus.cashedOut:
-        return 'Cashed Out';
-      case _PlayerBetStatus.lost:
-        return 'Lost';
     }
   }
 
   double get _buttonAmount {
-    final ticket = widget.model.ticket;
     if (widget.model.status == _PlayerBetStatus.active) {
       return widget.model.stake * widget.multiplier;
     }
-    if (widget.model.status == _PlayerBetStatus.cashedOut && ticket != null) {
-      return ticket.win;
-    }
-    if (widget.model.status == _PlayerBetStatus.lost) return 0;
     return widget.model.stake;
   }
 
@@ -3088,10 +3172,7 @@ class _BetPanelState extends State<_BetPanel> {
     final status = widget.model.status;
     final buttonColor = switch (status) {
       _PlayerBetStatus.pending => const Color(0xFFD0001B),
-      _PlayerBetStatus.active ||
-      _PlayerBetStatus.cashedOut =>
-        const Color(0xFFCF7100),
-      _PlayerBetStatus.lost => const Color(0xFF38393E),
+      _PlayerBetStatus.active => const Color(0xFFCF7100),
       _ => _green,
     };
     return Container(
@@ -3210,10 +3291,8 @@ class _BetPanelState extends State<_BetPanel> {
                         side: BorderSide(
                           color: switch (status) {
                             _PlayerBetStatus.pending => const Color(0xFFFF697B),
-                            _PlayerBetStatus.active ||
-                            _PlayerBetStatus.cashedOut =>
+                            _PlayerBetStatus.active =>
                               const Color(0xFFFFD6A8),
-                            _PlayerBetStatus.lost => const Color(0xFF65666A),
                             _ => const Color(0xFF9AFF79),
                           },
                           width: status == _PlayerBetStatus.pending ||

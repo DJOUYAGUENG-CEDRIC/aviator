@@ -29,6 +29,7 @@ class _AdminPanelState extends State<AdminPanel> {
   final _email = TextEditingController();
   final _password = TextEditingController();
   final _accessDays = TextEditingController(text: '30');
+  final _maxDevices = TextEditingController(text: '2');
   final _client = Supabase.instance.client;
   List<Map<String, dynamic>> _players = [];
   bool _loadingPlayers = true;
@@ -48,6 +49,7 @@ class _AdminPanelState extends State<AdminPanel> {
     _email.dispose();
     _password.dispose();
     _accessDays.dispose();
+    _maxDevices.dispose();
     super.dispose();
   }
 
@@ -60,7 +62,7 @@ class _AdminPanelState extends State<AdminPanel> {
       final result = await _client
           .from('profiles')
           .select(
-            'id,username,display_name,role,status,access_expires_at,created_at',
+            'id,username,display_name,role,status,access_expires_at,max_devices,created_at',
           )
           .eq('role', 'player')
           .order('created_at', ascending: false);
@@ -90,11 +92,21 @@ class _AdminPanelState extends State<AdminPanel> {
     return days;
   }
 
+  int _readDeviceLimit(String value) {
+    final devices = int.tryParse(value.trim());
+    if (devices == null || devices < 1 || devices > 10) {
+      throw const FormatException('Choisis une limite entre 1 et 10 appareils.');
+    }
+    return devices;
+  }
+
   Future<void> _createPlayer() async {
     if (_creating || !(_formKey.currentState?.validate() ?? false)) return;
     late final int? days;
+    late final int maxDevices;
     try {
       days = _readDays(_accessDays.text);
+      maxDevices = _readDeviceLimit(_maxDevices.text);
     } on FormatException catch (error) {
       _showMessage(error.message.toString(), isError: true);
       return;
@@ -109,12 +121,14 @@ class _AdminPanelState extends State<AdminPanel> {
         'email': _email.text.trim(),
         'password': _password.text,
         'access_days': days,
+        'max_devices': maxDevices,
       });
       _username.clear();
       _displayName.clear();
       _email.clear();
       _password.clear();
       _accessDays.text = '30';
+      _maxDevices.text = '2';
       if (!mounted) return;
       _showMessage(
           'Compte joueur créé. Transmets-lui son adresse e-mail et son mot de passe.');
@@ -206,6 +220,72 @@ class _AdminPanelState extends State<AdminPanel> {
         'access_days': _readDays(controller.text),
       });
       _showMessage('Durée d’accès mise à jour.');
+      await _loadPlayers();
+    } catch (error) {
+      _showMessage(_operationError(error), isError: true);
+    } finally {
+      controller.dispose();
+    }
+  }
+
+  Future<void> _editDeviceLimit(Map<String, dynamic> player) async {
+    final controller = TextEditingController(
+      text: '${player['max_devices'] ?? 2}',
+    );
+    final formKey = GlobalKey<FormState>();
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: _adminCard,
+        title: const Text('Limite d’appareils'),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            controller: controller,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'Nombre maximal d’appareils',
+              helperText: 'De 1 à 10 appareils connectés',
+            ),
+            validator: (value) {
+              try {
+                _readDeviceLimit(value ?? '');
+                return null;
+              } on FormatException catch (error) {
+                return error.message.toString();
+              }
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Annuler'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (formKey.currentState?.validate() ?? false) {
+                Navigator.pop(context, true);
+              }
+            },
+            child: const Text('Enregistrer'),
+          ),
+        ],
+      ),
+    );
+    if (save != true || !mounted) {
+      controller.dispose();
+      return;
+    }
+    try {
+      final limit = _readDeviceLimit(controller.text);
+      await _invoke({
+        'action': 'set_device_limit',
+        'player_id': player['id'],
+        'max_devices': limit,
+      });
+      _showMessage('Limite d’appareils mise à jour.');
       await _loadPlayers();
     } catch (error) {
       _showMessage(_operationError(error), isError: true);
@@ -383,6 +463,21 @@ class _AdminPanelState extends State<AdminPanel> {
                   }
                 },
               ),
+              const SizedBox(height: 10),
+              _adminField(
+                _maxDevices,
+                'Nombre maximal d’appareils (1 à 10)',
+                icon: Icons.devices_outlined,
+                keyboardType: TextInputType.number,
+                validator: (value) {
+                  try {
+                    _readDeviceLimit(value ?? '');
+                    return null;
+                  } on FormatException catch (error) {
+                    return error.message.toString();
+                  }
+                },
+              ),
               const SizedBox(height: 14),
               SizedBox(
                 width: double.infinity,
@@ -543,6 +638,11 @@ class _AdminPanelState extends State<AdminPanel> {
             _expiryLabel(player['access_expires_at']),
             style: const TextStyle(color: Color(0xFF92929A), fontSize: 12),
           ),
+          const SizedBox(height: 3),
+          Text(
+            'Appareils autorisés : ${player['max_devices'] ?? 2}',
+            style: const TextStyle(color: Color(0xFF92929A), fontSize: 12),
+          ),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
@@ -566,6 +666,15 @@ class _AdminPanelState extends State<AdminPanel> {
                 onPressed: () => _editExpiry(player),
                 icon: const Icon(Icons.schedule, size: 16),
                 label: const Text('Modifier la durée'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white70,
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => _editDeviceLimit(player),
+                icon: const Icon(Icons.devices_outlined, size: 16),
+                label: const Text('Modifier appareils'),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: Colors.white70,
                   visualDensity: VisualDensity.compact,

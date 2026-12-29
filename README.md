@@ -30,12 +30,20 @@ l’application.
 
 ## Nettoyage automatique des manches
 
-Le script de nettoyage se trouve dans
-`supabase/migrations/20261128000200_cleanup_game_rounds.sql`. Dans Supabase,
-ouvrir **SQL Editor** et exécuter tout le contenu une seule fois. Il active
-`pg_cron`, conserve les 100 dernières manches terminées, supprime les manches
-bloquées depuis plus de 2 heures et répète le nettoyage toutes les 5 minutes.
+Le nettoyage automatique conserve les 500 dernières manches terminées. La
+migration de mise à jour se trouve dans
+`supabase/migrations/20261229000100_keep_recent_game_rounds.sql`. Exécuter ce
+fichier dans Supabase **SQL Editor** après les migrations précédentes. Le job
+`pg_cron` tourne toutes les 5 minutes, retire aussi les manches bloquées depuis
+plus de 2 heures et supprime les prédictions expirées ainsi que les données
+liées aux manches retirées.
 
 Les suppressions rendent les emplacements réutilisables par PostgreSQL via
 `autovacuum`. Elles ne réduisent pas nécessairement immédiatement la taille du
 disque affichée par Supabase.
+
+La limite d’appareils par compte est ajoutée par
+`supabase/migrations/20261229000300_account_device_limits.sql`. Elle autorise
+2 appareils par défaut et permet à l’administrateur de choisir de 1 à 10 pour
+chaque compte. Appliquer cette migration puis redéployer la fonction
+`admin-accounts` pour activer le réglage dans le panneau.

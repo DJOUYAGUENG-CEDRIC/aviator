@@ -4,7 +4,16 @@ import { useEffect, useRef, useState } from "react";
 import { getPredictorSupabase } from "../lib/supabase";
 
 type ConnectionState = "connecting" | "connected" | "error";
-type DisplayMode = "synchronized" | "one-ahead";
+type DisplayMode = "synchronized" | "one-ahead" | "control";
+type BaseDisplayMode = Exclude<DisplayMode, "control">;
+type ControlSchedule = {
+  schedule_type: "duration" | "period";
+  starts_at: string;
+  start_round_number: number | null;
+  multipliers: number[];
+  duration_hours: number;
+  duration_ends_at: string;
+};
 type RoundState = {
   round_id: number;
   round_number: number;
@@ -100,11 +109,27 @@ function moneyQuote(value: number) {
   return `${value.toFixed(2).replace(".", ",")}x`;
 }
 
-function FlightBoard({ round, mode, phase, frame }: {
+function getBrowserDeviceId() {
+  const key = "aviator-account-device-id-v1";
+  const existing = window.localStorage.getItem(key);
+  if (existing && /^[a-zA-Z0-9_-]{20,80}$/.test(existing)) return existing;
+  const generated = Array.from(crypto.getRandomValues(new Uint8Array(16)))
+    .map((value) => value.toString(16).padStart(2, "0")).join("");
+  window.localStorage.setItem(key, generated);
+  return generated;
+}
+
+function toLocalDateTimeInput(value: string) {
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function FlightBoard({ round, mode, phase, frame, controlRoundNumber }: {
   round: RoundState | null;
   mode: DisplayMode;
   phase: Phase;
   frame: FlightView;
+  controlRoundNumber: number | null;
 }) {
   const point = positionFor(frame.multiplier);
   const graphVisible = phase !== "waiting";
@@ -123,17 +148,19 @@ function FlightBoard({ round, mode, phase, frame }: {
   const isSynchronizedPreview = mode === "synchronized"
     && round?.status === "crashed"
     && previewAvailable;
-  const isPrediction = mode === "one-ahead" || isSynchronizedPreview;
+  const isPrediction = mode === "one-ahead" || mode === "control" || isSynchronizedPreview;
   const shownRound = isPrediction
-    ? previewAvailable ? round?.next_round_number : null
+    ? mode === "control" ? controlRoundNumber : previewAvailable ? round?.next_round_number : null
     : round?.round_number ?? null;
   const isPredictionResult = isPrediction && phase === "revealed" && previewAvailable;
   const serverCrashed = mode === "synchronized" && round?.status === "crashed";
   const shownMultiplier = isPrediction
-    ? previewAvailable ? isPredictionResult ? round?.next_round_multiplier ?? null : frame.multiplier : null
+    ? mode === "control" ? frame.multiplier
+      : previewAvailable ? isPredictionResult ? round?.next_round_multiplier ?? null : frame.multiplier : null
     : serverCrashed ? round?.crash_multiplier ?? null : frame.multiplier;
   const label = isPrediction
-    ? isPredictionResult ? "COTE PRÉDITE" : phase === "flying" || phase === "exiting" ? "PRÉVISION EN COURS" : "PROCHAINE PRÉVISION"
+    ? mode === "control" ? isPredictionResult ? "COTE PROGRAMMÉE" : "MODE CONTROL · APERÇU PERSONNEL"
+      : isPredictionResult ? "COTE PRÉDITE" : phase === "flying" || phase === "exiting" ? "PRÉVISION EN COURS" : "PROCHAINE PRÉVISION"
     : serverCrashed ? "RÉSULTAT SERVEUR" : round?.status === "flying" ? "MANCHE SERVEUR EN COURS" : "EN ATTENTE DU SERVEUR";
 
   return (
@@ -165,7 +192,7 @@ function FlightBoard({ round, mode, phase, frame }: {
       ) : null}
 
       <div className="server-round-pill">
-        {shownRound ? `${mode === "one-ahead" ? "PRÉVISION" : "SERVEUR"} · MANCHE #${shownRound}` : "SERVEUR · EN ATTENTE"}
+        {shownRound ? `${mode === "one-ahead" || mode === "control" ? "PRÉVISION" : "SERVEUR"} · MANCHE #${shownRound}` : "SERVEUR · EN ATTENTE"}
       </div>
       <div className="flight-readout" aria-live="polite">
         <span className="flight-label">{label}</span>
@@ -178,7 +205,7 @@ function FlightBoard({ round, mode, phase, frame }: {
       </div>
       <div className="board-footer">
         <span className={`flight-status-dot ${phase}`} />
-        <span>{isPrediction ? mode === "synchronized" ? "PRÉVISION CALÉE SUR LE PROCHAIN DÉPART" : "APERÇU DU SERVEUR · UNE MANCHE EN AVANCE" : "AFFICHAGE SYNCHRONISÉ AVEC LE SERVEUR"}</span>
+        <span>{mode === "control" ? "PROGRAMMATION PERSONNELLE · SYNCHRONISÉE SUR CE COMPTE" : isPrediction ? "APERÇU DU SERVEUR · UNE MANCHE EN AVANCE" : "AFFICHAGE SYNCHRONISÉ AVEC LE SERVEUR"}</span>
       </div>
     </div>
   );
@@ -191,9 +218,26 @@ export default function ServerPredictor() {
   const [history, setHistory] = useState<Array<{ round_number: number; multiplier: number }>>([]);
   const [phase, setPhase] = useState<Phase>("waiting");
   const [frame, setFrame] = useState<FlightView>({ multiplier: 1, exitProgress: 0 });
-  const [displayMode, setDisplayMode] = useState<DisplayMode>("synchronized");
+  const [displayMode, setDisplayMode] = useState<BaseDisplayMode>("synchronized");
   const [modeReady, setModeReady] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [authUser, setAuthUser] = useState<{ id: string; email: string | null } | null>(null);
+  const [deviceReady, setDeviceReady] = useState(false);
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginMessage, setLoginMessage] = useState("");
+  const [schedule, setSchedule] = useState<ControlSchedule | null>(null);
+  const [scheduleError, setScheduleError] = useState("");
+  const [scheduleMessage, setScheduleMessage] = useState("");
+  const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [plannedRounds, setPlannedRounds] = useState(10);
+  const [scheduleType, setScheduleType] = useState<"duration" | "period">("duration");
+  const [durationHours, setDurationHours] = useState(2);
+  const [periodStartsAt, setPeriodStartsAt] = useState("");
+  const [periodEndsAt, setPeriodEndsAt] = useState("");
+  const [multipliers, setMultipliers] = useState<string[]>(Array(10).fill("2.00"));
+  const [clockNow, setClockNow] = useState(Date.now());
   const lastForecastKey = useRef<string | null>(null);
   const animationFrame = useRef<number | null>(null);
 
@@ -206,6 +250,254 @@ export default function ServerPredictor() {
   useEffect(() => {
     if (modeReady) window.localStorage.setItem(DISPLAY_MODE_KEY, displayMode);
   }, [displayMode, modeReady]);
+
+  useEffect(() => {
+    const supabase = getPredictorSupabase();
+    void supabase.auth.getSession().then(({ data }) => {
+      setAuthUser(data.session?.user ? { id: data.session.user.id, email: data.session.user.email ?? null } : null);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setAuthUser(session?.user ? { id: session.user.id, email: session.user.email ?? null } : null);
+      setDeviceReady(false);
+      setSchedule(null);
+      setScheduleMessage("");
+      setScheduleError("");
+    });
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!authUser) {
+      setDeviceReady(false);
+      return;
+    }
+    let disposed = false;
+    void getPredictorSupabase().rpc("register_my_device", {
+      p_device_id: getBrowserDeviceId(),
+      p_device_label: "Prédicteur web",
+    }).then(async ({ error }) => {
+      if (disposed) return;
+      if (error) {
+        setLoginMessage(error.message.includes("DEVICE_LIMIT_REACHED")
+          ? "La limite d’appareils de ce compte est atteinte. Contacte l’administrateur."
+          : "Impossible de valider cet appareil. Vérifie les migrations Supabase.");
+        await getPredictorSupabase().auth.signOut();
+        return;
+      }
+      setDeviceReady(true);
+      setLoginMessage("Compte connecté.");
+    });
+    return () => { disposed = true; };
+  }, [authUser]);
+
+  useEffect(() => {
+    if (!authUser || !deviceReady) {
+      setSchedule(null);
+      return;
+    }
+    let disposed = false;
+    const supabase = getPredictorSupabase();
+    const load = async () => {
+      const { data, error } = await supabase
+        .from("player_control_schedules")
+        .select("schedule_type,starts_at,start_round_number,multipliers,duration_hours,duration_ends_at")
+        .eq("player_id", authUser.id)
+        .maybeSingle();
+      if (disposed) return;
+      if (error) {
+        setScheduleError("Impossible de charger la programmation. Vérifie que la migration du mode control est appliquée.");
+        return;
+      }
+      setSchedule(data ? {
+        schedule_type: data.schedule_type as ControlSchedule["schedule_type"],
+        starts_at: String(data.starts_at),
+        start_round_number: data.start_round_number === null ? null : Number(data.start_round_number),
+        multipliers: (data.multipliers as number[]).map(Number),
+        duration_hours: Number(data.duration_hours),
+        duration_ends_at: String(data.duration_ends_at),
+      } : null);
+      if (data) {
+        const savedMultipliers = (data.multipliers as number[]).map((value) => Number(value).toFixed(2));
+        setScheduleType(data.schedule_type as ControlSchedule["schedule_type"]);
+        setPlannedRounds(savedMultipliers.length);
+        setMultipliers(savedMultipliers);
+        setDurationHours(Number(data.duration_hours));
+        setPeriodStartsAt(toLocalDateTimeInput(String(data.starts_at)));
+        setPeriodEndsAt(toLocalDateTimeInput(String(data.duration_ends_at)));
+      }
+      setScheduleError("");
+    };
+    void load();
+    const channel = supabase
+      .channel(`control-schedule-${authUser.id}`)
+      .on("postgres_changes", {
+        event: "*", schema: "public", table: "player_control_schedules",
+        filter: `player_id=eq.${authUser.id}`,
+      }, () => { void load(); })
+      .subscribe();
+    return () => {
+      disposed = true;
+      void supabase.removeChannel(channel);
+    };
+  }, [authUser, deviceReady]);
+
+  useEffect(() => {
+    if (!authUser || !deviceReady) return;
+    const timer = window.setInterval(() => {
+      void getPredictorSupabase().rpc("register_my_device", {
+        p_device_id: getBrowserDeviceId(),
+        p_device_label: "Prédicteur web",
+      }).then(async ({ error }) => {
+        if (!error) return;
+        setLoginMessage(error.message.includes("DEVICE_LIMIT_REACHED")
+          ? "La limite d’appareils de ce compte est atteinte. Contacte l’administrateur."
+          : "La connexion de cet appareil ne peut plus être validée.");
+        setDeviceReady(false);
+        await getPredictorSupabase().auth.signOut();
+      });
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [authUser, deviceReady]);
+
+  useEffect(() => {
+    if (!schedule) return;
+    const timer = window.setInterval(() => setClockNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [schedule]);
+
+  const nextServerRound = round?.next_round_number ?? (round ? round.round_number + 1 : 1);
+  const scheduledLastRound = schedule?.start_round_number !== null && schedule
+    ? schedule.start_round_number + schedule.multipliers.length - 1 : 0;
+  const currentRoundIsScheduled = schedule?.start_round_number !== null && schedule && round && round.status !== "crashed"
+    && round.round_number >= schedule.start_round_number && round.round_number <= scheduledLastRound;
+  const controlRoundNumber = currentRoundIsScheduled && round ? round.round_number
+    : schedule?.start_round_number !== null && schedule && nextServerRound >= schedule.start_round_number && nextServerRound <= scheduledLastRound
+      ? nextServerRound : null;
+  const controlIndex = schedule?.start_round_number !== null && schedule && controlRoundNumber !== null
+    ? controlRoundNumber - schedule.start_round_number : -1;
+  const controlMultiplier = schedule && controlIndex >= 0 ? schedule.multipliers[controlIndex] ?? null : null;
+  const effectiveMode: DisplayMode = controlMultiplier === null ? displayMode : "control";
+  const remainingControlRounds = schedule?.start_round_number === null ? schedule.multipliers.length
+    : schedule ? controlRoundNumber !== null
+    ? Math.max(0, schedule.multipliers.length - Math.max(0, controlIndex))
+    : Math.max(0, schedule.multipliers.length - Math.max(0, nextServerRound - schedule.start_round_number)) : 0;
+  const plannedDurationExpired = Boolean(schedule && clockNow >= new Date(schedule.duration_ends_at).getTime());
+
+  const scheduleCompleted = Boolean(schedule && round && (
+    schedule.start_round_number !== null && (round.round_number > scheduledLastRound
+      || (round.round_number === scheduledLastRound && round.status === "crashed")
+    )
+  ));
+
+  useEffect(() => {
+    if (!authUser || !schedule || schedule.start_round_number !== null
+      || clockNow < new Date(schedule.starts_at).getTime()) return;
+    void getPredictorSupabase().rpc("activate_my_control_schedule").then(({ data, error }) => {
+      if (error || !data) return;
+      const activated = data as unknown as ControlSchedule;
+      if (activated.start_round_number !== null) {
+        setSchedule({
+          ...schedule,
+          start_round_number: Number(activated.start_round_number),
+        });
+      }
+    });
+  }, [authUser, clockNow, schedule]);
+
+  useEffect(() => {
+    if (!authUser || !schedule || !scheduleCompleted) return;
+    let cancelled = false;
+    void getPredictorSupabase().rpc("delete_my_control_schedule").then(({ error }) => {
+      if (!cancelled && !error) {
+        setSchedule(null);
+        setScheduleMessage("Programmation terminée. Retour au mode normal.");
+      }
+    });
+    return () => { cancelled = true; };
+  }, [authUser, schedule, scheduleCompleted]);
+
+  const handleLogin = async () => {
+    setLoginBusy(true);
+    setLoginMessage("");
+    const { error } = await getPredictorSupabase().auth.signInWithPassword({
+      email: loginEmail.trim(), password: loginPassword,
+    });
+    setLoginBusy(false);
+    setLoginMessage(error ? "Connexion refusée. Vérifie l’adresse e-mail et le mot de passe." : "Compte connecté.");
+    if (!error) setLoginPassword("");
+  };
+
+  const handleLogout = async () => {
+    try {
+      await getPredictorSupabase().rpc("unregister_my_device", {
+        p_device_id: getBrowserDeviceId(),
+      });
+    } catch (_) {
+      // Sign out still needs to complete if the device registry is unavailable.
+    }
+    await getPredictorSupabase().auth.signOut();
+    setSchedule(null);
+  };
+
+  const handleSaveSchedule = async () => {
+    setScheduleBusy(true);
+    setScheduleMessage("");
+    setScheduleError("");
+    const values = multipliers.slice(0, plannedRounds).map((value) => Number(value.replace(",", ".")));
+    if (values.length !== plannedRounds || values.some((value) => !Number.isFinite(value) || value < 1 || value > 100)) {
+      setScheduleError("Entre une cote comprise entre 1,00x et 100,00x pour chaque manche.");
+      setScheduleBusy(false);
+      return;
+    }
+    let startsAt = new Date();
+    let endsAt = new Date(Date.now() + durationHours * 60 * 60_000);
+    if (scheduleType === "period") {
+      startsAt = new Date(periodStartsAt);
+      endsAt = new Date(periodEndsAt);
+      if (!periodStartsAt || !periodEndsAt || !Number.isFinite(startsAt.getTime()) || !Number.isFinite(endsAt.getTime())
+        || startsAt.getTime() < Date.now() - 60_000 || endsAt <= startsAt
+        || startsAt.getTime() > Date.now() + 30 * 24 * 60 * 60_000
+        || endsAt.getTime() - startsAt.getTime() > 24 * 60 * 60_000) {
+        setScheduleError("Choisis une période à venir, d’une durée maximale de 24 heures.");
+        setScheduleBusy(false);
+        return;
+      }
+    }
+    const { data, error } = await getPredictorSupabase().rpc("save_my_control_schedule", {
+      p_multipliers: values,
+      p_schedule_type: scheduleType,
+      p_starts_at: startsAt.toISOString(),
+      p_ends_at: endsAt.toISOString(),
+    });
+    if (error || !data) {
+      setScheduleError(error?.message ?? "Enregistrement impossible.");
+      setScheduleBusy(false);
+      return;
+    }
+    const saved = data as unknown as ControlSchedule;
+    setSchedule({
+      schedule_type: saved.schedule_type,
+      starts_at: String(saved.starts_at),
+      start_round_number: saved.start_round_number === null ? null : Number(saved.start_round_number),
+      multipliers: (saved.multipliers as unknown as number[]).map(Number),
+      duration_hours: Number(saved.duration_hours),
+      duration_ends_at: String(saved.duration_ends_at),
+    });
+    setDisplayMode("synchronized");
+    setScheduleMessage("Programmation enregistrée sur ce compte et ses deux téléphones.");
+    setScheduleBusy(false);
+  };
+
+  const handleStopSchedule = async () => {
+    setScheduleBusy(true);
+    const { error } = await getPredictorSupabase().rpc("delete_my_control_schedule");
+    if (error) setScheduleError(error.message);
+    else {
+      setSchedule(null);
+      setScheduleMessage("Mode control arrêté. Retour au mode normal.");
+    }
+    setScheduleBusy(false);
+  };
 
   useEffect(() => {
     let disposed = false;
@@ -294,13 +586,14 @@ export default function ServerPredictor() {
   }, []);
 
   useEffect(() => {
-    if (displayMode !== "one-ahead") {
+    const controlling = controlMultiplier !== null && controlRoundNumber !== null;
+    if (displayMode !== "one-ahead" && !controlling) {
       lastForecastKey.current = null;
       return;
     }
 
-    const previewRound = round?.next_round_number ?? null;
-    const previewValue = round?.next_round_multiplier ?? null;
+    const previewRound = controlling ? controlRoundNumber : round?.next_round_number ?? null;
+    const previewValue = controlling ? controlMultiplier : round?.next_round_multiplier ?? null;
     if (previewRound === null || previewValue === null) {
       setPhase("waiting");
       setFrame({ multiplier: 1, exitProgress: 0 });
@@ -358,10 +651,10 @@ export default function ServerPredictor() {
       window.cancelAnimationFrame(frameId);
       if (animationFrame.current === frameId) animationFrame.current = null;
     };
-  }, [displayMode, round?.next_round_number, round?.next_round_multiplier]);
+  }, [controlMultiplier, controlRoundNumber, displayMode, round?.next_round_number, round?.next_round_multiplier]);
 
   useEffect(() => {
-    if (displayMode !== "synchronized") return;
+    if (displayMode !== "synchronized" || controlMultiplier !== null) return;
     lastForecastKey.current = null;
     if (!round) {
       setPhase("waiting");
@@ -442,14 +735,18 @@ export default function ServerPredictor() {
       window.cancelAnimationFrame(frameId);
       if (animationFrame.current === frameId) animationFrame.current = null;
     };
-  }, [displayMode, round?.round_id, round?.status, round?.started_at, round?.finished_at, round?.crash_multiplier, round?.next_round_number, round?.next_round_multiplier]);
+  }, [controlMultiplier, displayMode, round?.round_id, round?.status, round?.started_at, round?.finished_at, round?.crash_multiplier, round?.next_round_number, round?.next_round_multiplier]);
 
   const serverStatus = connection === "connecting" ? "Connexion au serveur…"
     : connection === "error" ? connectionError || "Serveur indisponible"
       : round?.status === "flying" ? `Manche serveur #${round.round_number} en cours`
         : round?.status === "crashed" ? `Manche #${round.round_number} terminée`
           : round ? `Manche serveur #${round.round_number} en préparation` : "En attente de la première manche";
-  const modeSummary = displayMode === "one-ahead"
+  const modeSummary = effectiveMode === "control"
+    ? plannedDurationExpired
+      ? `Durée prévue terminée · ${remainingControlRounds} manche${remainingControlRounds > 1 ? "s" : ""} restante${remainingControlRounds > 1 ? "s" : ""}`
+      : `${remainingControlRounds} manche${remainingControlRounds > 1 ? "s" : ""} programmée${remainingControlRounds > 1 ? "s" : ""} restante${remainingControlRounds > 1 ? "s" : ""}`
+    : effectiveMode === "one-ahead"
     ? "Aperçu exact d'une manche avant son lancement"
     : round?.status === "crashed"
       ? "Prévision rapide de la prochaine cote pendant la pause serveur"
@@ -475,7 +772,7 @@ export default function ServerPredictor() {
       </div>
 
       <section className="game-stage" aria-label="Résultats partagés du serveur">
-        <FlightBoard round={round} mode={displayMode} phase={phase} frame={frame} />
+        <FlightBoard round={round} mode={effectiveMode} phase={phase} frame={frame} controlRoundNumber={controlRoundNumber} />
         <div className="stage-status">
           <span className={`status-pip ${connection}`} />
           <span>{serverStatus}</span>
@@ -492,6 +789,80 @@ export default function ServerPredictor() {
               <button type="button" className="drawer-close" aria-label="Fermer" onClick={() => setMenuOpen(false)}>×</button>
             </div>
             <div className="readonly-status"><i className={`connection-dot ${connection}`} /><span>{serverStatus}</span></div>
+
+            <section className="control-account-section">
+              <p className="display-mode-title">COMPTE</p>
+              {authUser ? (
+                <div className="control-account-row">
+                  <span>{authUser.email ?? "Compte connecté"}</span>
+                  <button type="button" className="small-action-button" onClick={() => void handleLogout()}>Déconnexion</button>
+                </div>
+              ) : (
+                <div className="control-login-form">
+                  <label className="field"><span>Adresse e-mail</span><input type="email" autoComplete="username" value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} /></label>
+                  <label className="field"><span>Mot de passe</span><input type="password" autoComplete="current-password" value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} /></label>
+                  <button type="button" className="save-button" disabled={loginBusy || !loginEmail || !loginPassword} onClick={() => void handleLogin()}>
+                    {loginBusy ? "Connexion…" : "Se connecter pour synchroniser"}
+                  </button>
+                  {loginMessage ? <p className={`drawer-message ${loginMessage.startsWith("Connexion refusée") ? "error" : "success"}`}>{loginMessage}</p> : null}
+                  <p className="display-mode-note">Connecte ici le même compte que sur l’autre téléphone.</p>
+                </div>
+              )}
+            </section>
+
+            {authUser ? (
+              <section className="control-program-section">
+                <p className="display-mode-title">MODE CONTROL</p>
+                <p className="control-help">Programme les cotes des prochaines manches. La durée indique la période prévue; si elle se termine avant les manches, la programmation continue jusqu’à la dernière cote.</p>
+                {schedule ? (
+                  <div className="control-active-card">
+                    <strong>{schedule.start_round_number === null ? "Programmation en attente" : `${remainingControlRounds} manche${remainingControlRounds === 1 ? "" : "s"} restante${remainingControlRounds === 1 ? "" : "s"}`}</strong>
+                    <span>{schedule.start_round_number === null
+                      ? `Début prévu : ${new Date(schedule.starts_at).toLocaleString("fr-FR")}`
+                      : `Début : manche #${schedule.start_round_number}`} · fin prévue : {new Date(schedule.duration_ends_at).toLocaleString("fr-FR")}</span>
+                    {plannedDurationExpired ? <span>La durée est écoulée; la séquence ira jusqu’à la dernière manche programmée.</span> : null}
+                  </div>
+                ) : null}
+                <label className="field">
+                  <span>Nombre de manches <small>1 à 100</small></span>
+                  <input type="number" min={1} max={100} value={plannedRounds} onChange={(event) => {
+                    const count = Math.max(1, Math.min(100, Number(event.target.value) || 1));
+                    setPlannedRounds(count);
+                    setMultipliers((previous) => Array.from({ length: count }, (_, index) => previous[index] ?? "2.00"));
+                  }} />
+                </label>
+                <div className="mode-switch control-period-switch" aria-label="Type de période">
+                  <button type="button" className={scheduleType === "duration" ? "selected" : ""} onClick={() => setScheduleType("duration")}>Durée</button>
+                  <button type="button" className={scheduleType === "period" ? "selected" : ""} onClick={() => setScheduleType("period")}>De… à…</button>
+                </div>
+                {scheduleType === "duration" ? (
+                  <label className="field">
+                    <span>Durée prévue à partir de maintenant <small>1 à 24 heures</small></span>
+                    <input type="number" min={1} max={24} value={durationHours} onChange={(event) => setDurationHours(Math.max(1, Math.min(24, Number(event.target.value) || 1)))} />
+                  </label>
+                ) : (
+                  <div className="control-period-fields">
+                    <label className="field"><span>Début de la période</span><input type="datetime-local" value={periodStartsAt} onChange={(event) => setPeriodStartsAt(event.target.value)} /></label>
+                    <label className="field"><span>Fin prévue</span><input type="datetime-local" value={periodEndsAt} onChange={(event) => setPeriodEndsAt(event.target.value)} /></label>
+                    <p className="display-mode-note">La séquence démarre à la première manche après l’heure de début.</p>
+                  </div>
+                )}
+                <div className="control-odds-list">
+                  {multipliers.slice(0, plannedRounds).map((value, index) => (
+                    <label className="field" key={index}>
+                      <span>Manche {index + 1} · cote <small>1,00x à 100,00x</small></span>
+                      <input type="number" min={1} max={100} step="0.01" value={value} onChange={(event) => setMultipliers((previous) => previous.map((item, itemIndex) => itemIndex === index ? event.target.value : item))} />
+                    </label>
+                  ))}
+                </div>
+                <button type="button" className="save-button" disabled={scheduleBusy || !authUser} onClick={() => void handleSaveSchedule()}>
+                  {scheduleBusy ? "Enregistrement…" : schedule ? "Enregistrer la programmation" : "Activer le mode control"}
+                </button>
+                {schedule ? <button type="button" className="small-action-button stop-control-button" disabled={scheduleBusy} onClick={() => void handleStopSchedule()}>Arrêter et revenir au mode normal</button> : null}
+                {scheduleError ? <p className="drawer-message error">{scheduleError}</p> : null}
+                {scheduleMessage ? <p className="drawer-message success">{scheduleMessage}</p> : null}
+              </section>
+            ) : null}
 
             <section className="display-mode-section" aria-label="Mode d'affichage du prédicteur">
               <p className="display-mode-title">MODE D'AFFICHAGE</p>

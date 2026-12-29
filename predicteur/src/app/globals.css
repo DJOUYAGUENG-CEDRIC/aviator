@@ -314,3 +314,21 @@ body { background: #08090b; color: #f6f6f8; }
 .display-mode-option i { width: 17px; height: 17px; flex: 0 0 17px; border: 1.5px solid #77777f; border-radius: 50%; }
 .display-mode-option.selected i { border: 5px solid #ff1749; background: #f1f1f3; }
 .display-mode-note { margin: 0; color: #92929a; font-size: 10px; line-height: 1.4; }
+.control-account-section, .control-program-section { display: grid; gap: 10px; margin-top: 18px; padding-top: 15px; border-top: 1px solid #303035; }
+.control-account-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #e6e6eb; font-size: 12px; }
+.control-login-form { display: grid; gap: 9px; }
+.control-login-form .save-button { margin-top: 2px; }
+.control-help { margin: -3px 0 2px; color: #aaaab2; font-size: 11px; line-height: 1.45; }
+.control-active-card { display: grid; gap: 5px; padding: 11px; border: 1px solid rgba(255, 23, 73, .45); border-radius: 10px; background: #211519; }
+.control-active-card strong { color: #fff; font-size: 12px; }
+.control-active-card span { color: #c3b9bc; font-size: 10px; line-height: 1.4; }
+.control-odds-list { display: grid; gap: 9px; max-height: 255px; overflow-y: auto; padding-right: 3px; }
+.control-odds-list .field { gap: 4px; }
+.control-odds-list .field > span { font-size: 11px; }
+.control-odds-list .field input { height: 39px; }
+.control-period-switch { grid-template-columns: 1fr 1fr; margin-top: 3px; }
+.control-period-fields { display: grid; gap: 9px; }
+.control-period-fields .field input[type="datetime-local"] { height: 42px; font-size: 11px; }
+.small-action-button { min-height: 34px; padding: 0 10px; border: 1px solid #424248; border-radius: 9px; color: #ededf0; background: #242428; font-size: 10px; font-weight: 600; cursor: pointer; }
+.small-action-button:disabled { opacity: .55; cursor: wait; }
+.stop-control-button { width: 100%; margin-top: 8px; color: #ffb7c2; }
