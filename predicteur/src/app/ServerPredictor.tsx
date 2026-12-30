@@ -227,6 +227,7 @@ export default function ServerPredictor() {
   const [loginPassword, setLoginPassword] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginMessage, setLoginMessage] = useState("");
+  const [loginMessageIsError, setLoginMessageIsError] = useState(false);
   const [schedule, setSchedule] = useState<ControlSchedule | null>(null);
   const [scheduleError, setScheduleError] = useState("");
   const [scheduleMessage, setScheduleMessage] = useState("");
@@ -240,6 +241,8 @@ export default function ServerPredictor() {
   const [clockNow, setClockNow] = useState(Date.now());
   const lastForecastKey = useRef<string | null>(null);
   const animationFrame = useRef<number | null>(null);
+  const focusControlAfterLogin = useRef(false);
+  const authUserId = useRef<string | null>(null);
 
   useEffect(() => {
     const savedMode = window.localStorage.getItem(DISPLAY_MODE_KEY);
@@ -254,10 +257,20 @@ export default function ServerPredictor() {
   useEffect(() => {
     const supabase = getPredictorSupabase();
     void supabase.auth.getSession().then(({ data }) => {
-      setAuthUser(data.session?.user ? { id: data.session.user.id, email: data.session.user.email ?? null } : null);
+      const user = data.session?.user;
+      authUserId.current = user?.id ?? null;
+      setAuthUser((current) => user && current?.id === user.id
+        ? current
+        : user ? { id: user.id, email: user.email ?? null } : null);
     });
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      setAuthUser(session?.user ? { id: session.user.id, email: session.user.email ?? null } : null);
+      const user = session?.user;
+      const currentId = user?.id ?? null;
+      setAuthUser((current) => user && current?.id === user.id
+        ? current
+        : user ? { id: user.id, email: user.email ?? null } : null);
+      if (user && authUserId.current === user.id) return;
+      authUserId.current = currentId;
       setDeviceReady(false);
       setSchedule(null);
       setScheduleMessage("");
@@ -278,6 +291,7 @@ export default function ServerPredictor() {
     }).then(async ({ error }) => {
       if (disposed) return;
       if (error) {
+        setLoginMessageIsError(true);
         setLoginMessage(error.message.includes("DEVICE_LIMIT_REACHED")
           ? "La limite d’appareils de ce compte est atteinte. Contacte l’administrateur."
           : "Impossible de valider cet appareil. Vérifie les migrations Supabase.");
@@ -285,10 +299,19 @@ export default function ServerPredictor() {
         return;
       }
       setDeviceReady(true);
+      setLoginMessageIsError(false);
       setLoginMessage("Compte connecté.");
     });
     return () => { disposed = true; };
   }, [authUser]);
+
+  useEffect(() => {
+    if (!authUser || !deviceReady || !focusControlAfterLogin.current) return;
+    focusControlAfterLogin.current = false;
+    window.requestAnimationFrame(() => {
+      document.getElementById("control-program-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }, [authUser, deviceReady]);
 
   useEffect(() => {
     if (!authUser || !deviceReady) {
@@ -419,12 +442,22 @@ export default function ServerPredictor() {
   const handleLogin = async () => {
     setLoginBusy(true);
     setLoginMessage("");
-    const { error } = await getPredictorSupabase().auth.signInWithPassword({
+    setLoginMessageIsError(false);
+    const { data, error } = await getPredictorSupabase().auth.signInWithPassword({
       email: loginEmail.trim(), password: loginPassword,
     });
     setLoginBusy(false);
-    setLoginMessage(error ? "Connexion refusée. Vérifie l’adresse e-mail et le mot de passe." : "Compte connecté.");
-    if (!error) setLoginPassword("");
+    if (error || !data.user) {
+      setLoginMessageIsError(true);
+      setLoginMessage("Connexion refusée. Vérifie l’adresse e-mail et le mot de passe.");
+      return;
+    }
+    authUserId.current = data.user.id;
+    setAuthUser((current) => current?.id === data.user!.id
+      ? current
+      : { id: data.user!.id, email: data.user!.email ?? null });
+    setLoginMessage("Connexion établie. Validation de l’appareil…");
+    setLoginPassword("");
   };
 
   const handleLogout = async () => {
@@ -807,7 +840,12 @@ export default function ServerPredictor() {
                 <i />
               </button>
               <button type="button" className={`display-mode-option ${schedule ? "selected" : ""}`} aria-pressed={Boolean(schedule)} onClick={() => {
-                document.getElementById(authUser ? "control-program-section" : "control-account-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                if (authUser) {
+                  document.getElementById("control-program-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                } else {
+                  focusControlAfterLogin.current = true;
+                  document.getElementById("control-account-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }
               }}>
                 <span><strong>Mode control</strong><small>{schedule ? "Programmation du compte active." : "Connecte-toi puis programme tes manches."}</small></span>
                 <i />
@@ -829,13 +867,13 @@ export default function ServerPredictor() {
                   <button type="button" className="save-button" disabled={loginBusy || !loginEmail || !loginPassword} onClick={() => void handleLogin()}>
                     {loginBusy ? "Connexion…" : "Se connecter pour synchroniser"}
                   </button>
-                  {loginMessage ? <p className={`drawer-message ${loginMessage.startsWith("Connexion refusée") ? "error" : "success"}`}>{loginMessage}</p> : null}
+                  {loginMessage ? <p className={`drawer-message ${loginMessageIsError ? "error" : "success"}`}>{loginMessage}</p> : null}
                   <p className="display-mode-note">Connecte ici le même compte que sur l’autre téléphone.</p>
                 </div>
               )}
             </section>
 
-            {authUser ? (
+            {authUser && deviceReady ? (
               <section id="control-program-section" className="control-program-section">
                 <p className="display-mode-title">MODE CONTROL</p>
                 <p className="control-help">Programme les cotes des prochaines manches. La durée indique la période prévue; si elle se termine avant les manches, la programmation continue jusqu’à la dernière cote.</p>
@@ -872,15 +910,36 @@ export default function ServerPredictor() {
                     <p className="display-mode-note">La séquence démarre à la première manche après l’heure de début.</p>
                   </div>
                 )}
-                <div className="control-odds-list">
-                  {multipliers.slice(0, plannedRounds).map((value, index) => (
-                    <label className="field" key={index}>
-                      <span>Manche {index + 1} · cote <small>1,00x à 100,00x</small></span>
-                      <input type="number" min={1} max={100} step="0.01" value={value} onChange={(event) => setMultipliers((previous) => previous.map((item, itemIndex) => itemIndex === index ? event.target.value : item))} />
-                    </label>
-                  ))}
+                <div className="control-table-wrap">
+                  <table className="control-table">
+                    <caption>Valeur de cote pour chaque manche programmée</caption>
+                    <thead>
+                      <tr><th scope="col">Manche</th><th scope="col">Cote prévue</th></tr>
+                    </thead>
+                    <tbody>
+                      {multipliers.slice(0, plannedRounds).map((value, index) => (
+                        <tr key={index}>
+                          <th scope="row">#{index + 1}</th>
+                          <td>
+                            <label className="control-table-value">
+                              <input
+                                type="number"
+                                min={1}
+                                max={100}
+                                step="0.01"
+                                aria-label={`Cote prévue pour la manche ${index + 1}`}
+                                value={value}
+                                onChange={(event) => setMultipliers((previous) => previous.map((item, itemIndex) => itemIndex === index ? event.target.value : item))}
+                              />
+                              <span>x</span>
+                            </label>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-                <button type="button" className="save-button" disabled={scheduleBusy || !authUser} onClick={() => void handleSaveSchedule()}>
+                <button type="button" className="save-button" disabled={scheduleBusy || !authUser || !deviceReady} onClick={() => void handleSaveSchedule()}>
                   {scheduleBusy ? "Enregistrement…" : schedule ? "Enregistrer la programmation" : "Activer le mode control"}
                 </button>
                 {schedule ? <button type="button" className="small-action-button stop-control-button" disabled={scheduleBusy} onClick={() => void handleStopSchedule()}>Arrêter et revenir au mode normal</button> : null}

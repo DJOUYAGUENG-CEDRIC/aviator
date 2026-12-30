@@ -328,16 +328,28 @@ body { background: #08090b; color: #f6f6f8; }
 .control-active-card { display: grid; gap: 5px; padding: 11px; border: 1px solid rgba(255, 23, 73, .45); border-radius: 10px; background: #211519; }
 .control-active-card strong { color: #fff; font-size: 12px; }
 .control-active-card span { color: #c3b9bc; font-size: 10px; line-height: 1.4; }
-.control-odds-list { display: grid; gap: 9px; max-height: 255px; overflow-y: auto; padding-right: 3px; }
-.control-odds-list .field { gap: 4px; }
-.control-odds-list .field > span { font-size: 11px; }
-.control-odds-list .field input { height: 39px; }
+.control-table-wrap { max-height: 290px; overflow: auto; border: 1px solid #34343a; border-radius: 10px; background: #111114; }
+.control-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.control-table caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+.control-table thead { position: sticky; top: 0; z-index: 1; background: #202024; }
+.control-table th, .control-table td { height: 46px; padding: 6px 10px; border-bottom: 1px solid #2b2b30; text-align: left; }
+.control-table thead th { height: 38px; color: #aaaab2; font-size: 10px; font-weight: 700; }
+.control-table tbody th { width: 76px; color: #e6e6eb; font-size: 12px; font-variant-numeric: tabular-nums; }
+.control-table tbody tr:last-child th, .control-table tbody tr:last-child td { border-bottom: 0; }
+.control-table-value { display: flex; align-items: center; gap: 7px; color: #ff6a89; font-size: 12px; font-weight: 700; }
+.control-table-value input { width: 100%; min-width: 0; height: 34px; padding: 0 9px; border: 1px solid #424248; border-radius: 7px; color: #f4f4f6; background: #1b1b1f; font-size: 16px; }
+.control-table-value input:focus { border-color: #ff1749; outline: 2px solid rgba(255, 23, 73, .2); }
 .control-period-switch { grid-template-columns: 1fr 1fr; margin-top: 3px; }
 .control-period-fields { display: grid; gap: 9px; }
 .control-period-fields .field input[type="datetime-local"] { height: 42px; font-size: 11px; }
 .small-action-button { min-height: 34px; padding: 0 10px; border: 1px solid #424248; border-radius: 9px; color: #ededf0; background: #242428; font-size: 10px; font-weight: 600; cursor: pointer; }
 .small-action-button:disabled { opacity: .55; cursor: wait; }
 .stop-control-button { width: 100%; margin-top: 8px; color: #ffb7c2; }
+
+@media (max-width: 380px) {
+  .control-table th, .control-table td { padding-right: 7px; padding-left: 7px; }
+  .control-table tbody th { width: 62px; }
+}
 
 /* Mobile and narrow viewport refinements. */
 .aviator-screen > *, .aviator-header > *, .game-stage > * { min-width: 0; }
