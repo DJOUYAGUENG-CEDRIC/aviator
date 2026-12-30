@@ -338,3 +338,107 @@ body { background: #08090b; color: #f6f6f8; }
 .small-action-button { min-height: 34px; padding: 0 10px; border: 1px solid #424248; border-radius: 9px; color: #ededf0; background: #242428; font-size: 10px; font-weight: 600; cursor: pointer; }
 .small-action-button:disabled { opacity: .55; cursor: wait; }
 .stop-control-button { width: 100%; margin-top: 8px; color: #ffb7c2; }
+
+/* Mobile and narrow viewport refinements. */
+.aviator-screen > *, .aviator-header > *, .game-stage > * { min-width: 0; }
+.server-round-pill {
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.board-footer {
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.board-footer > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.stage-status > span:not(.status-pip):not(.stage-separator) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hamburger-button:focus-visible, .drawer-close:focus-visible,
+.display-mode-option:focus-visible, .save-button:focus-visible,
+.small-action-button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+@media (max-width: 600px) {
+  .aviator-screen {
+    padding-right: max(7px, env(safe-area-inset-right));
+    padding-left: max(7px, env(safe-area-inset-left));
+    gap: clamp(6px, 1.2vh, 10px);
+  }
+  .aviator-header { gap: clamp(6px, 2vw, 10px); }
+  .brand-plane { width: 36px; height: 36px; flex-basis: 36px; }
+  .aviator-brand { font-size: clamp(21px, 6.4vw, 27px); }
+  .history-strip {
+    gap: clamp(10px, 3vw, 17px);
+    padding-right: 7px;
+    padding-left: 7px;
+    font-size: clamp(11px, 3.5vw, 13px);
+  }
+  .aviator-board { border-radius: clamp(12px, 3.8vw, 19px); }
+  .server-round-pill {
+    top: clamp(7px, 2vw, 12px);
+    right: clamp(7px, 2vw, 12px);
+    max-width: calc(100% - 14px);
+    padding: 5px 8px;
+    font-size: clamp(8px, 2.5vw, 10px);
+  }
+  .flight-readout { width: calc(100% - 20px); }
+  .flight-readout strong { font-size: clamp(44px, 15vw, 76px); }
+  .flight-label { font-size: clamp(8px, 2.5vw, 10px); letter-spacing: .12em; }
+  .predicted-caption { max-width: 100%; font-size: clamp(10px, 3vw, 12px); }
+  .board-footer {
+    right: 7px;
+    bottom: 7px;
+    max-width: calc(100% - 14px);
+    gap: 5px;
+    padding: 5px 7px;
+    font-size: clamp(7px, 2.2vw, 9px);
+  }
+  .stage-status {
+    justify-content: flex-start;
+    padding: 0 3px;
+    font-size: clamp(9px, 2.7vw, 10px);
+  }
+  .field input { font-size: 16px; }
+  .control-period-fields .field input[type="datetime-local"] { font-size: 14px; }
+  .settings-drawer {
+    width: min(94vw, 420px);
+    padding-right: max(15px, env(safe-area-inset-right));
+    padding-left: max(15px, env(safe-area-inset-left));
+  }
+}
+
+@media (max-width: 360px) {
+  .aviator-screen { padding-top: max(6px, env(safe-area-inset-top)); }
+  .aviator-header { gap: 6px; padding-right: 50px; }
+  .brand-plane { width: 32px; height: 32px; flex-basis: 32px; }
+  .aviator-brand { font-size: 21px; letter-spacing: -1px; }
+  .server-live { font-size: 0; }
+  .hamburger-button { right: 5px; width: 38px; height: 38px; }
+  .settings-drawer { width: 100vw; }
+  .display-mode-option { min-height: 58px; gap: 8px; padding: 10px; }
+  .display-mode-option strong { font-size: 12px; }
+  .display-mode-option small { font-size: 10px; }
+}
+
+@media (max-height: 540px) {
+  .aviator-screen { gap: 5px; padding-top: max(4px, env(safe-area-inset-top)); padding-bottom: max(5px, env(safe-area-inset-bottom)); }
+  .aviator-header { min-height: 44px; }
+  .brand-plane { width: 32px; height: 32px; flex-basis: 32px; }
+  .hamburger-button { width: 34px; height: 34px; }
+  .history-strip { min-height: 20px; }
+  .aviator-board { max-height: 54vh; }
+  .stage-status { font-size: 9px; }
+  .settings-drawer { padding-top: max(12px, env(safe-area-inset-top)); padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .drawer-heading { margin-bottom: 12px; }
+  .display-mode-section { gap: 7px; margin-top: 13px; }
+  .display-mode-option { min-height: 55px; }
+}
+
+@media (min-width: 1000px) {
+  .aviator-screen { width: min(100%, 1100px); margin-inline: auto; }
+  .aviator-board { max-height: min(68vh, 620px); }
+  .flight-readout strong { font-size: clamp(76px, 8vw, 112px); }
+}
