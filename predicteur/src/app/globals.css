@@ -193,8 +193,10 @@ body { background: #08090b; color: #f6f6f8; }
 .aviator-screen {
   display: grid;
   width: 100%;
+  max-width: 100vw;
   height: 100vh;
   height: 100dvh;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto 1fr;
   gap: clamp(7px, 1.5vh, 14px);
   overflow: hidden;
@@ -202,22 +204,25 @@ body { background: #08090b; color: #f6f6f8; }
   background: #08090b;
 }
 .aviator-header {
+  position: relative;
   display: flex;
+  width: 100%;
+  min-width: 0;
   min-height: 52px;
   align-items: center;
   gap: 10px;
-  padding: 5px 9px;
+  padding: 5px 54px 5px 9px;
   border-bottom: 1px solid #222226;
   background: #151517;
 }
 .brand-plane { display: grid; width: 38px; height: 38px; flex: 0 0 38px; place-items: center; overflow: hidden; border-radius: 50%; background: #211329; }
 .brand-plane img { width: 58px; height: 34px; object-fit: contain; filter: drop-shadow(0 0 4px #ff1749); }
-.aviator-brand { color: var(--red); font: italic 900 27px/1 Georgia, serif; letter-spacing: -1.4px; }
-.server-live { display: flex; align-items: center; gap: 6px; margin-left: auto; color: #dedee2; font: 700 12px 'Space Grotesk', sans-serif; }
+.aviator-brand { min-width: 0; overflow: hidden; color: var(--red); font: italic 900 27px/1 Georgia, serif; letter-spacing: -1.4px; text-overflow: ellipsis; white-space: nowrap; }
+.server-live { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; margin-left: auto; color: #dedee2; font: 700 12px 'Space Grotesk', sans-serif; }
 .connection-dot { display: inline-block; width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: #e0b24f; box-shadow: 0 0 8px currentColor; }
 .connection-dot.connected { color: #45d66d; background: #45d66d; }
 .connection-dot.error { color: #ff596d; background: #ff596d; }
-.hamburger-button { position: static; display: flex; width: 38px; height: 38px; flex: 0 0 38px; gap: 4px; border: 0; border-radius: 12px; background: #202124; backdrop-filter: none; }
+.hamburger-button { position: absolute; z-index: 2; top: 50%; right: 8px; left: auto; display: flex; width: 40px; height: 40px; flex: 0 0 40px; transform: translateY(-50%); gap: 4px; border: 1px solid #45454b; border-radius: 12px; background: #29292e; box-shadow: 0 2px 8px rgba(0,0,0,.3); backdrop-filter: none; }
 .hamburger-button span { width: 17px; background: #f0f0f2; }
 .history-strip { display: flex; min-width: 0; min-height: 25px; align-items: center; gap: 17px; overflow: hidden; padding: 0 12px; white-space: nowrap; font: 500 13px 'Space Grotesk', sans-serif; }
 .history-low { color: #55bdf3; }
@@ -271,8 +276,9 @@ body { background: #08090b; color: #f6f6f8; }
 .server-history-row strong { font-variant-numeric: tabular-nums; }
 @media (max-width: 380px) {
   .aviator-screen { padding-right: 7px; padding-left: 7px; }
-  .aviator-header { gap: 7px; }
+  .aviator-header { gap: 7px; padding-right: 52px; }
   .aviator-brand { font-size: 24px; }
+  .server-live { font-size: 0; }
   .flight-label { font-size: 9px; }
   .board-footer { font-size: 8px; }
 }

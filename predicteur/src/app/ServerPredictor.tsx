@@ -758,7 +758,7 @@ export default function ServerPredictor() {
         <div className="brand-plane"><img src="/avion.png" alt="" /></div>
         <span className="aviator-brand">Aviator</span>
         <span className="server-live"><i className={`connection-dot ${connection}`} />{connection === "connected" ? "LIVE" : connection === "connecting" ? "…" : "OFFLINE"}</span>
-        <button type="button" className="hamburger-button" aria-label="Voir les informations serveur" onClick={() => setMenuOpen(true)}>
+        <button type="button" className="hamburger-button" aria-label="Ouvrir le menu des modes" title="Modes et programmation" onClick={() => setMenuOpen(true)}>
           <span /><span /><span />
         </button>
       </header>
@@ -790,7 +790,32 @@ export default function ServerPredictor() {
             </div>
             <div className="readonly-status"><i className={`connection-dot ${connection}`} /><span>{serverStatus}</span></div>
 
-            <section className="control-account-section">
+            <section className="display-mode-section" aria-label="Choisir le mode du prédicteur">
+              <p className="display-mode-title">CHOISIR UN MODE</p>
+              <button type="button" className={`display-mode-option ${displayMode === "synchronized" && !schedule ? "selected" : ""}`} aria-pressed={displayMode === "synchronized" && !schedule} onClick={() => {
+                setDisplayMode("synchronized");
+                if (schedule) void handleStopSchedule();
+              }}>
+                <span><strong>Mode normal</strong><small>Suit l’affichage synchronisé avec le serveur.</small></span>
+                <i />
+              </button>
+              <button type="button" className={`display-mode-option ${displayMode === "one-ahead" && !schedule ? "selected" : ""}`} aria-pressed={displayMode === "one-ahead" && !schedule} onClick={() => {
+                setDisplayMode("one-ahead");
+                if (schedule) void handleStopSchedule();
+              }}>
+                <span><strong>Une manche en avance</strong><small>Affiche la prévision serveur une manche avant.</small></span>
+                <i />
+              </button>
+              <button type="button" className={`display-mode-option ${schedule ? "selected" : ""}`} aria-pressed={Boolean(schedule)} onClick={() => {
+                document.getElementById(authUser ? "control-program-section" : "control-account-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }}>
+                <span><strong>Mode control</strong><small>{schedule ? "Programmation du compte active." : "Connecte-toi puis programme tes manches."}</small></span>
+                <i />
+              </button>
+              <p className="display-mode-note">Le mode control est synchronisé sur les appareils de ce compte.</p>
+            </section>
+
+            <section id="control-account-section" className="control-account-section">
               <p className="display-mode-title">COMPTE</p>
               {authUser ? (
                 <div className="control-account-row">
@@ -811,7 +836,7 @@ export default function ServerPredictor() {
             </section>
 
             {authUser ? (
-              <section className="control-program-section">
+              <section id="control-program-section" className="control-program-section">
                 <p className="display-mode-title">MODE CONTROL</p>
                 <p className="control-help">Programme les cotes des prochaines manches. La durée indique la période prévue; si elle se termine avant les manches, la programmation continue jusqu’à la dernière cote.</p>
                 {schedule ? (
@@ -863,19 +888,6 @@ export default function ServerPredictor() {
                 {scheduleMessage ? <p className="drawer-message success">{scheduleMessage}</p> : null}
               </section>
             ) : null}
-
-            <section className="display-mode-section" aria-label="Mode d'affichage du prédicteur">
-              <p className="display-mode-title">MODE D'AFFICHAGE</p>
-              <button type="button" className={`display-mode-option ${displayMode === "synchronized" ? "selected" : ""}`} aria-pressed={displayMode === "synchronized"} onClick={() => setDisplayMode("synchronized")}>
-                <span><strong>Synchronisé au serveur</strong><small>L'avion prévoit rapidement la prochaine cote pendant la pause, avant son départ.</small></span>
-                <i />
-              </button>
-              <button type="button" className={`display-mode-option ${displayMode === "one-ahead" ? "selected" : ""}`} aria-pressed={displayMode === "one-ahead"} onClick={() => setDisplayMode("one-ahead")}>
-                <span><strong>Une manche en avance</strong><small>L'avion simule la cote réservée à la prochaine manche.</small></span>
-                <i />
-              </button>
-              <p className="display-mode-note">Ce choix est enregistré sur cet appareil. Il ne change aucun résultat du serveur.</p>
-            </section>
 
             <p className="drawer-note">Les manches et leurs cotes viennent du serveur. Aucun résultat ne peut être modifié depuis cette page.</p>
             <div className="server-history-list">
