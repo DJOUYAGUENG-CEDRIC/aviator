@@ -642,12 +642,23 @@ export default function ServerPredictor() {
     }
 
     const forecastKey = `${previewRound}:${previewValue}`;
-    if (lastForecastKey.current === forecastKey) return;
+    if (lastForecastKey.current === forecastKey && round?.status !== "crashed") return;
     lastForecastKey.current = forecastKey;
     if (animationFrame.current !== null) window.cancelAnimationFrame(animationFrame.current);
 
     const naturalDuration = Math.max(1200, Math.log(Math.max(1.01, previewValue)) / FLIGHT_RATE * 1000);
-    const duration = Math.min(naturalDuration, 4000);
+    const pauseRemaining = round?.status === "crashed" && round.finished_at
+      ? new Date(round.finished_at).getTime() + 5000 - Date.now() - 150
+      : null;
+    if (pauseRemaining !== null && pauseRemaining <= 0) {
+      setFrame({ multiplier: previewValue, exitProgress: 1 });
+      setPhase("revealed");
+      return;
+    }
+    const exitDuration = pauseRemaining === null ? EXIT_MS : Math.min(EXIT_MS, pauseRemaining * .14);
+    const duration = pauseRemaining === null
+      ? Math.min(naturalDuration, 4000)
+      : Math.min(naturalDuration, Math.max(1, pauseRemaining - exitDuration));
     setFrame({ multiplier: 1, exitProgress: 0 });
     setPhase("flying");
 
@@ -670,7 +681,7 @@ export default function ServerPredictor() {
       const exitStarted = performance.now();
       const exit = (exitTimestamp: number) => {
         if (cancelled) return;
-        const exitProgress = Math.min(1, (exitTimestamp - exitStarted) / EXIT_MS);
+        const exitProgress = Math.min(1, (exitTimestamp - exitStarted) / exitDuration);
         setFrame({ multiplier: previewValue, exitProgress });
         if (exitProgress < 1) {
           frameId = window.requestAnimationFrame(exit);
@@ -691,7 +702,7 @@ export default function ServerPredictor() {
       window.cancelAnimationFrame(frameId);
       if (animationFrame.current === frameId) animationFrame.current = null;
     };
-  }, [controlMultiplier, controlRoundNumber, displayMode, round?.next_round_number, round?.next_round_multiplier]);
+  }, [controlMultiplier, controlRoundNumber, displayMode, round?.status, round?.finished_at, round?.next_round_number, round?.next_round_multiplier]);
 
   useEffect(() => {
     if (displayMode !== "synchronized" || controlMultiplier !== null) return;
@@ -725,12 +736,17 @@ export default function ServerPredictor() {
       const launchAt = round.finished_at
         ? new Date(round.finished_at).getTime() + 5000
         : Date.now() + 5000;
-      const remainingMs = Math.max(250, launchAt - Date.now() - 100);
+      const remainingMs = launchAt - Date.now() - 150;
+      if (remainingMs <= 0) {
+        setFrame({ multiplier: targetMultiplier, exitProgress: 1 });
+        setPhase("revealed");
+        return;
+      }
       const naturalDuration = Math.max(900, Math.log(Math.max(1.01, targetMultiplier)) / FLIGHT_RATE * 1000);
-      const exitDuration = Math.min(EXIT_MS, Math.max(120, remainingMs * .14));
+      const exitDuration = Math.min(EXIT_MS, remainingMs * .14);
       // Reserve time for the exit and finish the forecast before the server's
       // five-second pause ends. Late visitors get a proportionally faster flight.
-      const flightDuration = Math.max(120, Math.min(naturalDuration, remainingMs - exitDuration));
+      const flightDuration = Math.min(naturalDuration, Math.max(1, remainingMs - exitDuration));
       setFrame({ multiplier: 1, exitProgress: 0 });
       setPhase("flying");
       const started = performance.now();
