@@ -232,7 +232,7 @@ export default function ServerPredictor() {
   const [scheduleError, setScheduleError] = useState("");
   const [scheduleMessage, setScheduleMessage] = useState("");
   const [scheduleBusy, setScheduleBusy] = useState(false);
-  const [plannedRounds, setPlannedRounds] = useState(10);
+  const [plannedRoundsInput, setPlannedRoundsInput] = useState("10");
   const [scheduleType, setScheduleType] = useState<"duration" | "period">("duration");
   const [durationHours, setDurationHours] = useState(2);
   const [periodStartsAt, setPeriodStartsAt] = useState("");
@@ -342,7 +342,7 @@ export default function ServerPredictor() {
       if (data) {
         const savedMultipliers = (data.multipliers as number[]).map((value) => Number(value).toFixed(2));
         setScheduleType(data.schedule_type as ControlSchedule["schedule_type"]);
-        setPlannedRounds(savedMultipliers.length);
+        setPlannedRoundsInput(String(savedMultipliers.length));
         setMultipliers(savedMultipliers);
         setDurationHours(Number(data.duration_hours));
         setPeriodStartsAt(toLocalDateTimeInput(String(data.starts_at)));
@@ -476,6 +476,12 @@ export default function ServerPredictor() {
     setScheduleBusy(true);
     setScheduleMessage("");
     setScheduleError("");
+    const plannedRounds = Number(plannedRoundsInput);
+    if (!Number.isInteger(plannedRounds) || plannedRounds < 1 || plannedRounds > 100) {
+      setScheduleError("Entre un nombre de manches compris entre 1 et 100.");
+      setScheduleBusy(false);
+      return;
+    }
     const values = multipliers.slice(0, plannedRounds).map((value) => Number(value.replace(",", ".")));
     if (values.length !== plannedRounds || values.some((value) => !Number.isFinite(value) || value < 1 || value > 100)) {
       setScheduleError("Entre une cote comprise entre 1,00x et 100,00x pour chaque manche.");
@@ -888,9 +894,16 @@ export default function ServerPredictor() {
                 ) : null}
                 <label className="field">
                   <span>Nombre de manches <small>1 à 100</small></span>
-                  <input type="number" min={1} max={100} value={plannedRounds} onChange={(event) => {
-                    const count = Math.max(1, Math.min(100, Number(event.target.value) || 1));
-                    setPlannedRounds(count);
+                  <input type="number" min={1} max={100} step={1} inputMode="numeric" value={plannedRoundsInput} onChange={(event) => {
+                    const raw = event.target.value;
+                    setPlannedRoundsInput(raw);
+                    const count = Number(raw);
+                    if (raw !== "" && Number.isInteger(count) && count >= 1 && count <= 100) {
+                      setMultipliers((previous) => Array.from({ length: count }, (_, index) => previous[index] ?? "2.00"));
+                    }
+                  }} onBlur={() => {
+                    const count = Math.max(1, Math.min(100, Number(plannedRoundsInput) || 1));
+                    setPlannedRoundsInput(String(count));
                     setMultipliers((previous) => Array.from({ length: count }, (_, index) => previous[index] ?? "2.00"));
                   }} />
                 </label>
@@ -917,7 +930,7 @@ export default function ServerPredictor() {
                       <tr><th scope="col">Manche</th><th scope="col">Cote prévue</th></tr>
                     </thead>
                     <tbody>
-                      {multipliers.slice(0, plannedRounds).map((value, index) => (
+                      {multipliers.slice(0, Number(plannedRoundsInput) || 0).map((value, index) => (
                         <tr key={index}>
                           <th scope="row">#{index + 1}</th>
                           <td>
