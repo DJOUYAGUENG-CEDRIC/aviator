@@ -124,12 +124,13 @@ function toLocalDateTimeInput(value: string) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-function FlightBoard({ round, mode, phase, frame, controlRoundNumber }: {
+function FlightBoard({ round, mode, phase, frame, controlRoundNumber, controlMultiplier }: {
   round: RoundState | null;
   mode: DisplayMode;
   phase: Phase;
   frame: FlightView;
   controlRoundNumber: number | null;
+  controlMultiplier: number | null;
 }) {
   const point = positionFor(frame.multiplier);
   const graphVisible = phase !== "waiting";
@@ -152,10 +153,10 @@ function FlightBoard({ round, mode, phase, frame, controlRoundNumber }: {
   const shownRound = isPrediction
     ? mode === "control" ? controlRoundNumber : previewAvailable ? round?.next_round_number : null
     : round?.round_number ?? null;
-  const isPredictionResult = isPrediction && phase === "revealed" && previewAvailable;
+  const isPredictionResult = isPrediction && round?.status === "crashed" && previewAvailable;
   const serverCrashed = mode === "synchronized" && round?.status === "crashed";
   const shownMultiplier = isPrediction
-    ? mode === "control" ? frame.multiplier
+    ? mode === "control" ? isPredictionResult ? controlMultiplier : frame.multiplier
       : previewAvailable ? isPredictionResult ? round?.next_round_multiplier ?? null : frame.multiplier : null
     : serverCrashed ? round?.crash_multiplier ?? null : frame.multiplier;
   const label = isPrediction
@@ -811,7 +812,7 @@ export default function ServerPredictor() {
       </div>
 
       <section className="game-stage" aria-label="Résultats partagés du serveur">
-        <FlightBoard round={round} mode={effectiveMode} phase={phase} frame={frame} controlRoundNumber={controlRoundNumber} />
+        <FlightBoard round={round} mode={effectiveMode} phase={phase} frame={frame} controlRoundNumber={controlRoundNumber} controlMultiplier={controlMultiplier} />
         <div className="stage-status">
           <span className={`status-pip ${connection}`} />
           <span>{serverStatus}</span>
